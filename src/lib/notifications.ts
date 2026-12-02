@@ -59,6 +59,7 @@ interface NotificationPayload {
   url?: string;
   sound?: string;
   vibrate?: number[];
+  silent?: boolean;
 }
 
 // کلید ثبت اعلان‌های ارسال شده برای جلوگیری از ارسال مکرر در یک روز
@@ -292,6 +293,22 @@ export async function dispatchNotification(payload: NotificationPayload): Promis
   if (Capacitor.isNativePlatform()) {
     try {
       await setupAndroidNotificationChannels();
+      if (payload.silent) {
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              title: payload.title,
+              body: payload.body,
+              id: Math.floor(Math.random() * 1000000),
+              schedule: { at: new Date(Date.now() + 100), allowWhileIdle: true },
+              channelId: SILENT_NOTE_TIMER_CHANNEL_ID,
+              extra: { url: payload.url || "/" }
+            }
+          ]
+        });
+        return true;
+      }
+
       const soundId = (payload.sound || "hygiene").replace(/\.(wav|mp3)$/i, "");
       const channelId = getChannelIdForSound(soundId);
       await LocalNotifications.schedule({
@@ -317,13 +334,17 @@ export async function dispatchNotification(payload: NotificationPayload): Promis
     return false;
   }
 
-  // پخش صدای زنگ متناسب با عادت
-  playNotificationTone(payload.sound || "hygiene");
+  const isSilent = Boolean(payload.silent);
 
-  const vibratePattern = payload.vibrate ?? [120, 80, 150];
+  // پخش صدای زنگ متناسب با عادت (فقط در حالت غیربی‌صدا)
+  if (!isSilent) {
+    playNotificationTone(payload.sound || "hygiene");
+  }
+
+  const vibratePattern = isSilent ? [] : (payload.vibrate ?? [120, 80, 150]);
 
   // لرزش گوشی اندروید با الگوی انتخابی
-  if (typeof navigator !== "undefined" && navigator.vibrate && vibratePattern.length > 0) {
+  if (!isSilent && typeof navigator !== "undefined" && navigator.vibrate && vibratePattern.length > 0) {
     try {
       navigator.vibrate(vibratePattern);
     } catch {}
@@ -334,17 +355,20 @@ export async function dispatchNotification(payload: NotificationPayload): Promis
     try {
       const reg = await navigator.serviceWorker.ready;
       if (reg && reg.showNotification) {
-        await reg.showNotification(payload.title, {
+        const swOptions: Record<string, any> = {
           body: payload.body,
           icon: "/pwa-192x192.png",
           badge: "/pwa-192x192.png",
-          vibrate: vibratePattern,
           tag: payload.tag || "focusflow-reminder",
           renotify: true,
           requireInteraction: true,
-          silent: false,
+          silent: isSilent,
           data: { url: payload.url || "/" }
-        } as any);
+        };
+        if (!isSilent && vibratePattern.length > 0) {
+          swOptions.vibrate = vibratePattern;
+        }
+        await reg.showNotification(payload.title, swOptions);
         return true;
       }
     } catch (swErr) {
@@ -358,7 +382,8 @@ export async function dispatchNotification(payload: NotificationPayload): Promis
       body: payload.body,
       icon: "/pwa-192x192.png",
       badge: "/pwa-192x192.png",
-      tag: payload.tag || "focusflow-reminder"
+      tag: payload.tag || "focusflow-reminder",
+      silent: isSilent
     });
     return true;
   } catch (err) {
@@ -561,10 +586,7 @@ export function checkNoteTimerAlarms(): void {
           : `زمان تایمر در ${endLabel} به پایان رسید.`;
 
         if (Capacitor.isNativePlatform()) {
-          // اگر اپ درست در لحظه پایان تایمر باز باشد (کمتر از ۹۰ ثانیه تاخیر)، زنگ درون‌برنامه‌ای هم اجرا شود
-          if (nowMs - timer.targetMs <= 90 * 1000) {
-            playNotificationTone("urgent");
-          }
+          // اعلان بومی تایمر یادداشت به صورت بی‌صدا از طریق سیستم‌عامل زمان‌بندی و نمایش داده می‌شود
           return;
         }
 
@@ -573,12 +595,7 @@ export function checkNoteTimerAlarms(): void {
           body,
           tag: `note_timer_${timer.id}`,
           url: "/",
-          sound: "urgent",
-          vibrate: getVibrationPattern("urgent"),
-        }).then((sent) => {
-          if (!sent) {
-            playNotificationTone("urgent");
-          }
+          silent: true,
         });
       },
     });
@@ -609,7 +626,6 @@ export async function scheduleNativeNoteTimer(params: {
     const body = durLabel
       ? `زمان تایمر (${durLabel}) به پایان رسید.`
       : "زمان تایمر یادداشت به پایان رسید.";
-    const channelId = getChannelIdForSound("urgent");
 
     await LocalNotifications.cancel({ notifications: [{ id: notifId }] }).catch(() => {});
     await LocalNotifications.schedule({
@@ -622,8 +638,7 @@ export async function scheduleNativeNoteTimer(params: {
             at: new Date(params.targetMs),
             allowWhileIdle: true,
           },
-          channelId,
-          sound: "urgent.mp3",
+          channelId: SILENT_NOTE_TIMER_CHANNEL_ID,
           extra: {
             type: "note_timer",
             noteTimerId: params.id,
@@ -686,7 +701,9 @@ export async function syncScheduledNoteTimers(): Promise<void> {
     if (existing?.notifications?.length) {
       for (const n of existing.notifications) {
         if (n.id >= 1_000_000) {
-          if (activeTimers.has(n.id)) {
+          const isAlreadySilent =
+            (n as any).channelId === SILENT_NOTE_TIMER_CHANNEL_ID && !(n as any).sound;
+          if (activeTimers.has(n.id) && isAlreadySilent) {
             existingNoteTimerIds.add(n.id);
           } else {
             idsToCancel.push(n.id);
@@ -701,7 +718,6 @@ export async function syncScheduledNoteTimers(): Promise<void> {
       });
     }
 
-    const channelId = getChannelIdForSound("urgent");
     const toSchedule: any[] = [];
     for (const [notifId, item] of activeTimers.entries()) {
       if (existingNoteTimerIds.has(notifId)) continue;
@@ -721,8 +737,7 @@ export async function syncScheduledNoteTimers(): Promise<void> {
           at: new Date(item.targetMs),
           allowWhileIdle: true,
         },
-        channelId,
-        sound: "urgent.mp3",
+        channelId: SILENT_NOTE_TIMER_CHANNEL_ID,
         extra: {
           type: "note_timer",
           noteTimerId: item.id,
@@ -739,6 +754,8 @@ export async function syncScheduledNoteTimers(): Promise<void> {
     console.warn("Error syncing native note timers:", err);
   }
 }
+
+export const SILENT_NOTE_TIMER_CHANNEL_ID = "focusflow_note_timer_silent";
 
 export const SOUND_CHANNEL_IDS: Record<string, string> = {
   hygiene: "focusflow_sound_hygiene",
@@ -775,6 +792,17 @@ export async function setupAndroidNotificationChannels(): Promise<void> {
         lightColor: "#488AFF"
       });
     }
+
+    await LocalNotifications.createChannel({
+      id: SILENT_NOTE_TIMER_CHANNEL_ID,
+      name: "تایمر یادداشت (بی‌صدا)",
+      description: "کانال اعلان بدون صدا برای پایان تایمرهای دفترچه یادداشت",
+      importance: 2, // IMPORTANCE_LOW (2): نمایش اعلان بدون پخش صدا
+      visibility: 1, // VISIBILITY_PUBLIC (1)
+      vibration: false,
+      lights: true,
+      lightColor: "#488AFF",
+    });
   } catch (err) {
     console.warn("Could not create Android notification channels:", err);
   }
