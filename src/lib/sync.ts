@@ -951,15 +951,92 @@ export function buildMergedDatabase(
   return merged;
 }
 
+function normalizePlannerSlotForCompare(s: any, idx: number): any {
+  if (!s || typeof s !== "object") return s;
+  return {
+    ...s,
+    time_slot: s.time_slot || "00:00 - 00:00",
+    is_checked: Boolean(s.is_checked),
+    plan_main: s.plan_main || "",
+    plan_extra: s.plan_extra || "",
+    plan_side: s.plan_side || "",
+    plan_rest: s.plan_rest || "",
+    plan_music: s.plan_music || "",
+    actual_main: s.actual_main || "",
+    actual_extra: s.actual_extra || "",
+    actual_side: s.actual_side || "",
+    actual_rest: s.actual_rest || "",
+    actual_music: s.actual_music || "",
+    subject: s.subject || "",
+    order: s.order !== undefined ? Number(s.order) || 0 : idx,
+  };
+}
+
+function normalizePlannerRecordForCompare(e: any): any {
+  if (!e || typeof e !== "object") return e;
+  return {
+    ...e,
+    date: e.date || "",
+    time_slot: e.time_slot || "",
+    is_checked: Boolean(e.is_checked),
+    plan_main: e.plan_main || "",
+    plan_extra: e.plan_extra || "",
+    plan_side: e.plan_side || "",
+    plan_rest: e.plan_rest || "",
+    plan_music: e.plan_music || "",
+    actual_main: e.actual_main || "",
+    actual_extra: e.actual_extra || "",
+    actual_side: e.actual_side || "",
+    actual_rest: e.actual_rest || "",
+    actual_music: e.actual_music || "",
+    subject: e.subject || "",
+    created_date: e.created_date || "",
+    order: Number(e.order) || 0,
+    task_id: e.task_id ?? null,
+    habit_id: e.habit_id ?? null,
+    custom_threshold: e.custom_threshold ?? null,
+    timer_started_at: e.timer_started_at ?? null,
+    elapsed_seconds: Number(e.elapsed_seconds) || 0,
+  };
+}
+
+function canonicalizeForCompare(val: any): any {
+  if (Array.isArray(val)) {
+    return val.map(canonicalizeForCompare);
+  }
+  if (val && typeof val === "object") {
+    const sorted: Record<string, any> = {};
+    for (const key of Object.keys(val).sort()) {
+      const v = val[key];
+      if (v !== undefined) {
+        sorted[key] = canonicalizeForCompare(v);
+      }
+    }
+    return sorted;
+  }
+  return val;
+}
+
+function prepareDatabaseForCompare(db: Record<string, any>): any {
+  const copy: Record<string, any> = { ...db };
+  delete copy._last_modified;
+  delete copy._module_mtimes;
+  if (Array.isArray(copy.focusflow_planner)) {
+    copy.focusflow_planner = copy.focusflow_planner.map(normalizePlannerRecordForCompare);
+  }
+  if (Array.isArray(copy.focusflow_planner_presets)) {
+    copy.focusflow_planner_presets = copy.focusflow_planner_presets.map((p: any) =>
+      p && typeof p === "object" && Array.isArray(p.slots)
+        ? { ...p, slots: p.slots.map(normalizePlannerSlotForCompare) }
+        : p
+    );
+  }
+  return canonicalizeForCompare(copy);
+}
+
 function areDatabasesEquivalent(a: any, b: any): boolean {
   if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-  const copyA = { ...a };
-  const copyB = { ...b };
-  delete copyA._last_modified;
-  delete copyB._last_modified;
-  delete copyA._module_mtimes;
-  delete copyB._module_mtimes;
-  return JSON.stringify(copyA) === JSON.stringify(copyB);
+  return JSON.stringify(prepareDatabaseForCompare(a)) === JSON.stringify(prepareDatabaseForCompare(b));
 }
 
 // تعریف انواع وضعیت هماهنگی
@@ -1240,7 +1317,6 @@ class SyncManager {
         offlineQueue.clearQueue().catch(() => {});
         if (typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent(SYNC_EVENT));
-          window.dispatchEvent(new CustomEvent("focusflow-data-changed", { detail: { key: "database_import" } }));
         }
         this.setStatus("connected");
         return true;
@@ -1261,7 +1337,6 @@ class SyncManager {
       const success = importDatabase(JSON.stringify(mergedData), false);
       if (success && typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent(SYNC_EVENT));
-        window.dispatchEvent(new CustomEvent("focusflow-data-changed", { detail: { key: "database_import" } }));
       }
       return success;
     } finally {

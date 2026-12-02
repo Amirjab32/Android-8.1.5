@@ -566,4 +566,199 @@ test("Scenario 7: Cross-device sync preserves plan_extra, actual_extra, focusflo
   );
 });
 
+test("Scenario 8: Legacy planner records omitting plan_extra/actual_extra do not trigger regeneration, mtime bumps, or sync loops", async () => {
+  const mockStorage = createMockLocalStorage();
+  (globalThis as any).localStorage = mockStorage;
+
+  const dispatchedEvents: Array<{ type: string; key?: string }> = [];
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = {
+    dispatchEvent(evt: { type?: string; detail?: { key?: string } }) {
+      if (evt?.type) {
+        dispatchedEvents.push({ type: evt.type, key: evt.detail?.key });
+      }
+      return true;
+    },
+  };
+  if (typeof (globalThis as any).CustomEvent === "undefined") {
+    (globalThis as any).CustomEvent = class {
+      type: string;
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    };
+  }
+
+  const futureDate = "2099-12-31";
+  const defaultSlots = [
+    "07:30 - 09:00",
+    "09:00 - 10:30",
+    "10:30 - 12:00",
+    "12:00 - 13:30",
+    "13:30 - 15:00",
+    "15:00 - 16:30",
+    "16:30 - 18:00",
+    "18:00 - 19:30",
+    "19:30 - 21:00",
+    "21:00 - 22:30",
+  ];
+  const legacyEntries = defaultSlots.map((slot, index) => ({
+    id: `legacy_${futureDate}_${index}`,
+    date: futureDate,
+    time_slot: slot,
+    is_checked: false,
+    plan_main: "",
+    plan_side: "",
+    plan_rest: "",
+    plan_music: "",
+    actual_main: "",
+    actual_side: "",
+    actual_rest: "",
+    actual_music: "",
+    subject: "",
+    created_date: futureDate,
+    order: index,
+    updated_at: 1_700_000_000_000,
+  }));
+
+  mockStorage.setItem("focusflow_planner", JSON.stringify(legacyEntries));
+  const originalFetch = globalThis.fetch;
+
+  try {
+    // 1. listByDate on a future day must recognize legacy entries (missing plan_extra) as matching default template
+    const listed = PlannerStore.listByDate(futureDate);
+    assert.equal(listed.length, legacyEntries.length);
+    assert.equal(listed[0].id, `legacy_${futureDate}_0`);
+    assert.equal(getLocalModifiedTime(), 0);
+    assert.equal(dispatchedEvents.length, 0);
+
+    // 2. saveAll with equivalent entries that have "" for plan_extra/actual_extra must not update updated_at or emit events
+    const normalizedCopy = listed.map((e) => ({
+      ...e,
+      plan_extra: "",
+      actual_extra: "",
+    }));
+    PlannerStore.saveAll(normalizedCopy);
+    assert.equal(getLocalModifiedTime(), 0);
+    assert.equal(dispatchedEvents.length, 0);
+    const storedAfterSaveAll = JSON.parse(mockStorage.getItem("focusflow_planner")!);
+    assert.equal(storedAfterSaveAll[0].updated_at, 1_700_000_000_000);
+
+    // 3. update with no-op "" vs undefined must not bump updated_at or fire focusflow-data-changed
+    const noopUpdated = PlannerStore.update(`legacy_${futureDate}_0`, { plan_extra: "", actual_extra: "" });
+    assert.equal(noopUpdated?.updated_at, 1_700_000_000_000);
+    assert.equal(getLocalModifiedTime(), 0);
+    assert.equal(dispatchedEvents.length, 0);
+
+    // 4. clearUntouchedFutureDays clears untouched future entries without plan_extra/actual_extra, while keeping entries with actual_extra
+    const keptFutureDate = "2099-12-30";
+    mockStorage.setItem(
+      "focusflow_planner",
+      JSON.stringify([
+        ...legacyEntries,
+        {
+          id: "kept_extra_future",
+          date: keptFutureDate,
+          time_slot: "08:00 - 10:00",
+          is_checked: false,
+          plan_main: "",
+          plan_extra: "120",
+          plan_side: "",
+          plan_rest: "",
+          actual_main: "",
+          actual_extra: "60",
+          actual_side: "",
+          actual_rest: "",
+          subject: "مغازه",
+          created_date: keptFutureDate,
+          order: 0,
+        },
+      ])
+    );
+    PlannerStore.clearUntouchedFutureDays("2026-01-01");
+    const afterClear = JSON.parse(mockStorage.getItem("focusflow_planner")!);
+    assert.equal(afterClear.length, 1);
+    assert.equal(afterClear[0].id, "kept_extra_future");
+
+    // 5. syncManager.reconcileWithServer treats local "" and server omitted plan_extra/actual_extra as equivalent (no POST, no import loop)
+    const syncLocalRow = {
+      id: "sync-row-1",
+      date: "2026-11-10",
+      time_slot: "08:00 - 09:00",
+      is_checked: false,
+      plan_main: "60",
+      plan_extra: "",
+      plan_side: "",
+      plan_rest: "0",
+      plan_music: "",
+      actual_main: "60",
+      actual_extra: "",
+      actual_side: "",
+      actual_rest: "0",
+      actual_music: "",
+      subject: "ریاضی",
+      created_date: "2026-11-10",
+      order: 0,
+      updated_at: 1_780_000_000_000,
+    };
+    const syncServerRow = {
+      id: "sync-row-1",
+      date: "2026-11-10",
+      time_slot: "08:00 - 09:00",
+      is_checked: false,
+      plan_main: "60",
+      plan_side: "",
+      plan_rest: "0",
+      plan_music: "",
+      actual_main: "60",
+      actual_side: "",
+      actual_rest: "0",
+      actual_music: "",
+      subject: "ریاضی",
+      created_date: "2026-11-10",
+      order: 0,
+      updated_at: 1_780_000_000_000,
+    };
+
+    // Export a full server snapshot from an older-schema payload (omitting plan_extra/actual_extra)
+    mockStorage.setItem("focusflow_planner", JSON.stringify([syncServerRow]));
+    const serverSnapshot = JSON.parse(exportDatabase());
+    serverSnapshot._last_modified = 1_780_000_000_000;
+
+    // Local device has the new schema with "" for plan_extra/actual_extra
+    mockStorage.setItem("focusflow_planner", JSON.stringify([syncLocalRow]));
+    mockStorage.setItem("focusflow_local_mtime", "1780000000000");
+
+    const fetchCalls: Array<{ method: string }> = [];
+    globalThis.fetch = (async (_input: any, init?: any) => {
+      fetchCalls.push({ method: init?.method || "GET" });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          lastUpdated: 1_780_000_000_000,
+          data: serverSnapshot,
+        }),
+      } as any;
+    }) as typeof fetch;
+
+    dispatchedEvents.length = 0;
+    const synced = await syncManager.reconcileWithServer();
+    assert.equal(synced, true);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].method, "GET");
+    assert.equal(
+      dispatchedEvents.some((e) => e.type === "focusflow-data-changed"),
+      false,
+      "Equivalent databases must not trigger focusflow-data-changed"
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    (globalThis as any).window = prevWindow;
+    importDatabase("{}", true);
+  }
+});
+
 

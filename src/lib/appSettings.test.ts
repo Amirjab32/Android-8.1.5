@@ -247,5 +247,45 @@ test("AppSettingsService persists and normalizes custom plannerExtraColumnLabel 
   assert.equal(normalizedBlank.plannerExtraColumnMeaning, DEFAULT_PLANNER_EXTRA_COLUMN_MEANING);
 });
 
+test("AppSettingsService.update does not rewrite localStorage, bump mtime, or emit events when settings are unchanged", () => {
+  const mockStorage = createMockLocalStorage();
+  (globalThis as any).localStorage = mockStorage;
 
+  const dispatchedEvents: string[] = [];
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = {
+    dispatchEvent(evt: { type?: string }) {
+      if (evt?.type) dispatchedEvents.push(evt.type);
+      return true;
+    },
+  };
+  if (typeof (globalThis as any).CustomEvent === "undefined") {
+    (globalThis as any).CustomEvent = class {
+      type: string;
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    };
+  }
+
+  try {
+    AppSettingsService.update({
+      plannerExtraColumnLabel: "کار / مغازه",
+    });
+    const mtimeAfterFirstSave = mockStorage.getItem("focusflow_local_mtime");
+    assert.ok(mtimeAfterFirstSave);
+    dispatchedEvents.length = 0;
+
+    // Updating with equivalent trimmed/unchanged values must be a complete no-op
+    AppSettingsService.update({
+      plannerExtraColumnLabel: "  کار / مغازه  ",
+    });
+    assert.equal(dispatchedEvents.length, 0);
+    assert.equal(mockStorage.getItem("focusflow_local_mtime"), mtimeAfterFirstSave);
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+});
 

@@ -119,8 +119,13 @@ function readStoredSettings(): AppSettings {
 
 function persistSettings(settings: AppSettings): AppSettings {
   const normalized = normalizeAppSettings(settings);
+  const serialized = JSON.stringify(normalized);
   if (typeof localStorage !== "undefined") {
-    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(normalized));
+    const existingRaw = localStorage.getItem(APP_SETTINGS_KEY);
+    if (existingRaw === serialized) {
+      return normalized;
+    }
+    localStorage.setItem(APP_SETTINGS_KEY, serialized);
     markLocalModified(APP_SETTINGS_KEY);
   }
   if (typeof window !== "undefined") {

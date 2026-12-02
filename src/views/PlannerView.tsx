@@ -143,25 +143,26 @@ function arePlannerEntriesEqual(a: PlannerEntry[], b: PlannerEntry[]): boolean {
     const y = b[i];
     if (
       x.id !== y.id ||
-      x.date !== y.date ||
-      x.time_slot !== y.time_slot ||
-      x.is_checked !== y.is_checked ||
-      x.plan_main !== y.plan_main ||
+      (x.date || "") !== (y.date || "") ||
+      (x.time_slot || "") !== (y.time_slot || "") ||
+      Boolean(x.is_checked) !== Boolean(y.is_checked) ||
+      (x.plan_main || "") !== (y.plan_main || "") ||
       (x.plan_extra || "") !== (y.plan_extra || "") ||
-      x.plan_side !== y.plan_side ||
-      x.plan_rest !== y.plan_rest ||
+      (x.plan_side || "") !== (y.plan_side || "") ||
+      (x.plan_rest || "") !== (y.plan_rest || "") ||
       (x.plan_music || "") !== (y.plan_music || "") ||
-      x.actual_main !== y.actual_main ||
+      (x.actual_main || "") !== (y.actual_main || "") ||
       (x.actual_extra || "") !== (y.actual_extra || "") ||
-      x.actual_side !== y.actual_side ||
-      x.actual_rest !== y.actual_rest ||
+      (x.actual_side || "") !== (y.actual_side || "") ||
+      (x.actual_rest || "") !== (y.actual_rest || "") ||
       (x.actual_music || "") !== (y.actual_music || "") ||
-      x.subject !== y.subject ||
-      (x.order || 0) !== (y.order || 0) ||
+      (x.subject || "") !== (y.subject || "") ||
+      (Number(x.order) || 0) !== (Number(y.order) || 0) ||
       (x.task_id || null) !== (y.task_id || null) ||
       (x.habit_id || null) !== (y.habit_id || null) ||
       (x.custom_threshold ?? null) !== (y.custom_threshold ?? null) ||
-      (x.elapsed_seconds || 0) !== (y.elapsed_seconds || 0)
+      (x.timer_started_at ?? null) !== (y.timer_started_at ?? null) ||
+      (Number(x.elapsed_seconds) || 0) !== (Number(y.elapsed_seconds) || 0)
     ) {
       return false;
     }
@@ -239,6 +240,7 @@ export default function PlannerView() {
   const [initialSyncReady, setInitialSyncReady] = useState(false);
   const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
   const blurLockTimerRef = useRef<number | null>(null);
+  const isAutoFillingMissedRestRef = useRef(false);
 
   // محافظت از ورودی‌های فعال جدول در برابر همگام‌سازی پس‌زمینه
   useEffect(() => {
@@ -257,33 +259,87 @@ export default function PlannerView() {
 
   // بارگذاری داده‌های اولیه
   useEffect(() => {
-    setEntries(PlannerStore.listByDate(currentDate));
-    setActivities(RecurringActivityStore.list());
-    setPresets(PlannerPresetStore.list());
+    const nextEntries = PlannerStore.listByDate(currentDate);
+    setEntries((prev) => (arePlannerEntriesEqual(prev, nextEntries) ? prev : nextEntries));
+    const nextActivities = RecurringActivityStore.list();
+    setActivities((prev) => (JSON.stringify(prev) === JSON.stringify(nextActivities) ? prev : nextActivities));
+    const nextPresets = PlannerPresetStore.list();
+    setPresets((prev) => (JSON.stringify(prev) === JSON.stringify(nextPresets) ? prev : nextPresets));
   }, [currentDate]);
 
   // رویداد هماهنگی تغییرات دیتابیس سراسری
   useEffect(() => {
-    const handleDataChanged = () => {
-      const nextEntries = PlannerStore.listByDate(currentDate);
-      setEntries((prev) => (arePlannerEntriesEqual(prev, nextEntries) ? prev : nextEntries));
+    const PLANNER_RELEVANT_KEYS = new Set([
+      "database_import",
+      "focusflow_planner",
+      "focusflow_active_preset_id",
+      "focusflow_planner_presets",
+      "focusflow_active_planner_timer",
+      "focusflow_planner_threshold",
+    ]);
 
-      const nextActivities = RecurringActivityStore.list();
-      setActivities((prev) => (JSON.stringify(prev) === JSON.stringify(nextActivities) ? prev : nextActivities));
+    const handleDataChanged = (e?: Event) => {
+      const changedKey = (e as CustomEvent<{ key?: string }> | undefined)?.detail?.key;
+      const nextLabel = AppSettingsService.get().plannerExtraColumnLabel;
+      setExtraColLabel((prev) => (prev === nextLabel ? prev : nextLabel));
 
-      const nextPresets = PlannerPresetStore.list();
-      setPresets((prev) => (JSON.stringify(prev) === JSON.stringify(nextPresets) ? prev : nextPresets));
+      if (e?.type === "focusflow-data-changed" && changedKey === "focusflow_app_settings") {
+        return;
+      }
 
-      const nextTasks = TaskStore.list();
-      setTasks((prev) => (JSON.stringify(prev) === JSON.stringify(nextTasks) ? prev : nextTasks));
+      if (
+        e?.type !== "focusflow-data-changed" ||
+        !changedKey ||
+        PLANNER_RELEVANT_KEYS.has(changedKey)
+      ) {
+        const nextEntries = PlannerStore.listByDate(currentDate);
+        setEntries((prev) => (arePlannerEntriesEqual(prev, nextEntries) ? prev : nextEntries));
+      }
 
-      const nextTimer = PlannerTimerService.getActiveTimer();
-      setActiveTimer((prev) => (JSON.stringify(prev) === JSON.stringify(nextTimer) ? prev : nextTimer));
+      if (
+        e?.type !== "focusflow-data-changed" ||
+        !changedKey ||
+        changedKey === "database_import" ||
+        changedKey === "focusflow_recurring_activities"
+      ) {
+        const nextActivities = RecurringActivityStore.list();
+        setActivities((prev) => (JSON.stringify(prev) === JSON.stringify(nextActivities) ? prev : nextActivities));
+      }
 
-      setExtraColLabel(AppSettingsService.get().plannerExtraColumnLabel);
+      if (
+        e?.type === "focusflow-planner-presets-changed" ||
+        e?.type !== "focusflow-data-changed" ||
+        !changedKey ||
+        changedKey === "database_import" ||
+        changedKey === "focusflow_planner_presets"
+      ) {
+        const nextPresets = PlannerPresetStore.list();
+        setPresets((prev) => (JSON.stringify(prev) === JSON.stringify(nextPresets) ? prev : nextPresets));
+      }
+
+      if (
+        e?.type !== "focusflow-data-changed" ||
+        !changedKey ||
+        changedKey === "database_import" ||
+        changedKey === "focusflow_tasks"
+      ) {
+        const nextTasks = TaskStore.list();
+        setTasks((prev) => (JSON.stringify(prev) === JSON.stringify(nextTasks) ? prev : nextTasks));
+      }
+
+      if (
+        e?.type !== "focusflow-data-changed" ||
+        !changedKey ||
+        changedKey === "database_import" ||
+        changedKey === "focusflow_active_planner_timer"
+      ) {
+        const nextTimer = PlannerTimerService.getActiveTimer();
+        setActiveTimer((prev) => (JSON.stringify(prev) === JSON.stringify(nextTimer) ? prev : nextTimer));
+      }
     };
     const handleAppSettingsChanged = () => {
-      setExtraColLabel(AppSettingsService.get().plannerExtraColumnLabel);
+      const nextLabel = AppSettingsService.get().plannerExtraColumnLabel;
+      setExtraColLabel((prev) => (prev === nextLabel ? prev : nextLabel));
     };
     const handleTasksChanged = () => {
       const nextTasks = TaskStore.list();
@@ -291,13 +347,15 @@ export default function PlannerView() {
     };
     const handleTimerChange = (e: Event) => {
       const customEvent = e as CustomEvent<ActivePlannerTimer | null>;
-      setActiveTimer(customEvent.detail);
+      setActiveTimer((prev) =>
+        JSON.stringify(prev) === JSON.stringify(customEvent.detail) ? prev : customEvent.detail
+      );
       const nextEntries = PlannerStore.listByDate(currentDate);
       setEntries((prev) => (arePlannerEntriesEqual(prev, nextEntries) ? prev : nextEntries));
     };
     const handleThresholdChange = (e: Event) => {
       const customEvent = e as CustomEvent<number>;
-      setGlobalThreshold(customEvent.detail);
+      setGlobalThreshold((prev) => (prev === customEvent.detail ? prev : customEvent.detail));
     };
 
     window.addEventListener("focusflow-data-changed", handleDataChanged);
@@ -353,6 +411,7 @@ export default function PlannerView() {
 
   // پر شدن خودکار استراحت برای بازه‌های انجام‌نشده پس از پایان بازه زمانی
   const autoFillMissedRestEntries = useCallback(() => {
+    if (isAutoFillingMissedRestRef.current) return;
     if (!initialSyncReady || isTableEditing || focusedSubjectId) return;
 
     const todayStr = toLocalIsoDate(nowTime);
@@ -362,22 +421,27 @@ export default function PlannerView() {
     if (isUntouchedFreshDevice()) return;
 
     const runningTimerId = (activeTimer ?? PlannerTimerService.getActiveTimer())?.entryId ?? null;
-    let didUpdate = false;
+    const updates: Array<{ id: string; data: Partial<PlannerEntry> }> = [];
 
     for (const entry of entries) {
       if (entry.date !== currentDate) continue;
       const patch = computeMissedRestPatch(entry, nowTime, runningTimerId);
-      if (!patch) continue;
-
-      const updated = PlannerStore.update(entry.id, patch);
-      if (updated) {
-        didUpdate = true;
+      if (patch) {
+        updates.push({ id: entry.id, data: patch });
       }
     }
 
-    if (didUpdate) {
-      const nextEntries = PlannerStore.listByDate(currentDate);
-      setEntries((prev) => (arePlannerEntriesEqual(prev, nextEntries) ? prev : nextEntries));
+    if (updates.length === 0) return;
+
+    isAutoFillingMissedRestRef.current = true;
+    try {
+      const didUpdate = PlannerStore.batchUpdate(updates);
+      if (didUpdate) {
+        const nextEntries = PlannerStore.listByDate(currentDate);
+        setEntries((prev) => (arePlannerEntriesEqual(prev, nextEntries) ? prev : nextEntries));
+      }
+    } finally {
+      isAutoFillingMissedRestRef.current = false;
     }
   }, [initialSyncReady, isTableEditing, focusedSubjectId, currentDate, entries, nowTime, activeTimer]);
 
@@ -814,24 +878,26 @@ export default function PlannerView() {
   // صفر کردن و ریست کل برنامه امروز با قانون ۳ ثانیه انتظار در صورت روشن بودن حالت اطمینان
   const handleResetToday = () => {
     const performReset = () => {
-      const updated = entries.map(e => {
-        const u = PlannerStore.update(e.id, {
-          is_checked: false,
-          plan_main: "",
-          plan_extra: "",
-          plan_side: "",
-          plan_rest: "",
-          plan_music: "",
-          actual_main: "",
-          actual_extra: "",
-          actual_side: "",
-          actual_rest: "",
-          actual_music: "",
-          subject: ""
-        });
-        return u || e;
-      });
-      setEntries(updated);
+      PlannerStore.batchUpdate(
+        entries.map((e) => ({
+          id: e.id,
+          data: {
+            is_checked: false,
+            plan_main: "",
+            plan_extra: "",
+            plan_side: "",
+            plan_rest: "",
+            plan_music: "",
+            actual_main: "",
+            actual_extra: "",
+            actual_side: "",
+            actual_rest: "",
+            actual_music: "",
+            subject: ""
+          }
+        }))
+      );
+      setEntries(PlannerStore.listByDate(currentDate));
       setToastMessage("برنامه امروز با موفقیت صفر و بازنشانی شد.");
     };
 
@@ -1344,44 +1410,70 @@ export default function PlannerView() {
                   : "0 14px 36px -22px rgba(15,23,42,0.12)"
               }}
             >
-              <div className="overflow-x-auto">
-                <table className="w-full text-right border-collapse min-w-[896px]">
+              <div className="w-full overflow-x-auto">
+                <table className="w-full min-w-[880px] text-right border-collapse">
                   <thead>
                     <tr
                       className="border-b text-[11px] font-semibold select-none"
                       style={{ borderColor: hairline, backgroundColor: subtleSurface, color: fgMuted }}
                     >
-                      <th className="py-3 px-1.5 text-center w-9" style={{ width: 38 }} title="افزودن بازه بین سطرها">+</th>
-                      <th className="py-3 px-1 text-center w-12" style={{ width: 46 }}>وضعیت</th>
-                      <th className="py-3 px-2 text-center w-28" style={{ width: 118 }}>بازه زمانی</th>
-                      <th className="py-3 px-1.5 text-center border-x text-indigo-400/90" style={{ borderColor: hairline, width: 70 }}>
-                        برنامه · اصلی
+                      <th className="py-3 px-1 text-center w-9 min-w-[2.25rem]" title="افزودن بازه بین سطرها">+</th>
+                      <th className="py-3 px-1 text-center w-14 min-w-[3.5rem]">وضعیت</th>
+                      <th className="py-3 px-1.5 text-center w-28 min-w-[7rem] whitespace-nowrap">بازه زمانی</th>
+                      <th
+                        className="py-2.5 px-1 text-center border-x text-indigo-400/90 w-[5rem] min-w-[5rem] max-w-[5rem]"
+                        style={{ borderColor: hairline }}
+                        title="برنامه · اصلی"
+                      >
+                        <span className="text-[10px] opacity-70 block leading-tight">برنامه</span>
+                        <span className="block truncate max-w-[4.5rem] mx-auto leading-tight mt-0.5" title="اصلی">اصلی</span>
                       </th>
                       <th
-                        className="py-3 px-1.5 text-center border-l text-sky-400/90 max-w-[92px] truncate"
-                        style={{ borderColor: hairline, width: 76 }}
+                        className="py-2.5 px-1 text-center border-l text-emerald-400/80 w-[5rem] min-w-[5rem] max-w-[5rem]"
+                        style={{ borderColor: hairline }}
+                        title="برنامه · استراحت"
+                      >
+                        <span className="text-[10px] opacity-70 block leading-tight">برنامه</span>
+                        <span className="block truncate max-w-[4.5rem] mx-auto leading-tight mt-0.5" title="استراحت">استراحت</span>
+                      </th>
+                      <th
+                        className="py-2.5 px-1 text-center border-l text-sky-400/90 w-[5rem] min-w-[5rem] max-w-[5rem]"
+                        style={{ borderColor: hairline }}
                         title={`برنامه · ${extraColLabel}`}
                       >
-                        برنامه · {extraColLabel}
-                      </th>
-                      <th className="py-3 px-1.5 text-center border-l text-emerald-400/80" style={{ borderColor: hairline, width: 70 }}>
-                        برنامه · استراحت
-                      </th>
-                      <th className="py-3 px-1.5 text-center border-l text-amber-400/90" style={{ borderColor: hairline, width: 70 }}>
-                        واقعی · اصلی
+                        <span className="text-[10px] opacity-70 block leading-tight">برنامه</span>
+                        <span className="block truncate max-w-[4.5rem] mx-auto leading-tight mt-0.5" title={extraColLabel}>
+                          {extraColLabel}
+                        </span>
                       </th>
                       <th
-                        className="py-3 px-1.5 text-center border-l text-sky-400 max-w-[92px] truncate"
-                        style={{ borderColor: hairline, width: 76 }}
+                        className="py-2.5 px-1 text-center border-l text-amber-400/90 w-[5rem] min-w-[5rem] max-w-[5rem]"
+                        style={{ borderColor: hairline }}
+                        title="واقعی · اصلی"
+                      >
+                        <span className="text-[10px] opacity-70 block leading-tight">واقعی</span>
+                        <span className="block truncate max-w-[4.5rem] mx-auto leading-tight mt-0.5" title="اصلی">اصلی</span>
+                      </th>
+                      <th
+                        className="py-2.5 px-1 text-center border-l text-emerald-400/90 w-[5rem] min-w-[5rem] max-w-[5rem]"
+                        style={{ borderColor: hairline }}
+                        title="واقعی · استراحت"
+                      >
+                        <span className="text-[10px] opacity-70 block leading-tight">واقعی</span>
+                        <span className="block truncate max-w-[4.5rem] mx-auto leading-tight mt-0.5" title="استراحت">استراحت</span>
+                      </th>
+                      <th
+                        className="py-2.5 px-1 text-center border-l text-sky-400 w-[5rem] min-w-[5rem] max-w-[5rem]"
+                        style={{ borderColor: hairline }}
                         title={`واقعی · ${extraColLabel}`}
                       >
-                        واقعی · {extraColLabel}
+                        <span className="text-[10px] opacity-70 block leading-tight">واقعی</span>
+                        <span className="block truncate max-w-[4.5rem] mx-auto leading-tight mt-0.5" title={extraColLabel}>
+                          {extraColLabel}
+                        </span>
                       </th>
-                      <th className="py-3 px-1.5 text-center border-l text-emerald-400/90" style={{ borderColor: hairline, width: 70 }}>
-                        واقعی · استراحت
-                      </th>
-                      <th className="py-3 px-3">موضوع و فعالیت</th>
-                      <th className="py-3 px-2 text-center w-10" style={{ width: 40 }}>حذف</th>
+                      <th className="py-3 px-3 min-w-[14rem]">موضوع و فعالیت</th>
+                      <th className="py-3 px-1 text-center w-12 min-w-[3rem]">حذف</th>
                     </tr>
                   </thead>
                   <tbody
@@ -1494,7 +1586,7 @@ export default function PlannerView() {
                           }}
                         >
                           {/* درج سطر مابین */}
-                          <td className="py-2 px-1 text-center relative" style={{ width: 38 }}>
+                          <td className="py-2 px-1 text-center relative w-9 min-w-[2.25rem]">
                             <button
                               type="button"
                               onClick={() => handleInsertRowBetween(rowIndex, entry.id)}
@@ -1507,7 +1599,7 @@ export default function PlannerView() {
                           </td>
 
                           {/* وضعیت تیک و تایمر زنده */}
-                          <td className="py-1.5 px-1 text-center" style={{ width: 46 }}>
+                          <td className="py-1.5 px-1 text-center w-14 min-w-[3.5rem]">
                             <div className="flex flex-col items-center justify-center gap-1">
                               <button
                                 type="button"
@@ -1551,8 +1643,8 @@ export default function PlannerView() {
                           </td>
 
                           {/* بازه زمانی */}
-                          <td className="py-2 px-1.5 text-center" style={{ width: 118 }}>
-                            <div className="flex items-center gap-1 relative justify-center">
+                          <td className="py-2 px-1 text-center w-28 min-w-[7rem] whitespace-nowrap">
+                            <div className="flex items-center justify-center relative">
                               <input
                                 type="text"
                                 dir="ltr"
@@ -1563,7 +1655,7 @@ export default function PlannerView() {
                                 value={entry.time_slot}
                                 onChange={(e) => handleCellChange(entry.id, "time_slot", e.target.value)}
                                 placeholder="۰۹:۰۰ - ۱۰:۳۰"
-                                className={`w-full bg-transparent border-0 px-1 py-1 text-[12.5px] font-mono tabular-nums font-semibold text-center focus:outline-none focus:ring-1 rounded-lg transition-colors ${
+                                className={`w-full bg-transparent border-0 px-0.5 py-1 text-[12px] font-mono tabular-nums font-semibold text-center focus:outline-none focus:ring-1 rounded-lg transition-colors ${
                                   hasConflict
                                     ? "text-rose-400 focus:ring-rose-500/70"
                                     : isCurrentSlot
@@ -1574,43 +1666,46 @@ export default function PlannerView() {
                                   color: hasConflict || isCurrentSlot ? undefined : fg
                                 }}
                               />
-
-                              {hasConflict && (
-                                <div
-                                  className="text-rose-500 cursor-help flex-shrink-0"
-                                  title={
-                                    [
-                                      planExceeded && `تداخل برنامه: مجموع برنامه‌ریزی (${toPersianDigits(plannedSum)} دقیقه) بیشتر از طول بازه (${toPersianDigits(slotDur)} دقیقه) است.`,
-                                      planDeficit && `عدم تطابق برنامه: مجموع برنامه‌ریزی (${toPersianDigits(plannedSum)} دقیقه) کمتر از طول بازه (${toPersianDigits(slotDur)} دقیقه) است.`,
-                                      actualExceeded && `تداخل واقعی: مجموع عملکرد (${toPersianDigits(actualSum)} دقیقه) بیشتر از طول بازه (${toPersianDigits(slotDur)} دقیقه) است.`,
-                                      actualDeficit && `عدم تطابق واقعی: مجموع عملکرد (${toPersianDigits(actualSum)} دقیقه) کمتر از مقدار برنامه‌ریزی‌شده (${toPersianDigits(plannedSum)} دقیقه) است.`
-                                    ].filter(Boolean).join("\n")
-                                  }
-                                >
-                                  <AlertTriangle className="h-3.5 w-3.5" />
-                                </div>
-                              )}
                             </div>
-                            {progressPercent > 0 && (
-                              <div
-                                className="flex items-center justify-center gap-1.5 mt-0.5 tabular-nums"
-                                title={`تحقق بازه: ${toPersianDigits(progressPercent)}٪ (هدف: ${toPersianDigits(effectiveThreshold)}٪)`}
-                              >
-                                <span className={`text-[10px] font-mono font-semibold ${isPassedThreshold ? "text-emerald-400" : "text-amber-400"}`}>
-                                  {toPersianDigits(progressPercent)}٪
-                                </span>
-                                <div className="w-10 h-[2px] rounded-full overflow-hidden" style={{ backgroundColor: hairline }}>
+                            {(progressPercent > 0 || hasConflict) && (
+                              <div className="flex items-center justify-center gap-1.5 mt-0.5 tabular-nums">
+                                {hasConflict && (
                                   <div
-                                    className={`h-full ${isPassedThreshold ? "bg-emerald-500" : "bg-amber-500"}`}
-                                    style={{ width: `${progressPercent}%` }}
-                                  />
-                                </div>
+                                    className="text-rose-500 cursor-help flex-shrink-0"
+                                    title={
+                                      [
+                                        planExceeded && `تداخل برنامه: مجموع برنامه‌ریزی (${toPersianDigits(plannedSum)} دقیقه) بیشتر از طول بازه (${toPersianDigits(slotDur)} دقیقه) است.`,
+                                        planDeficit && `عدم تطابق برنامه: مجموع برنامه‌ریزی (${toPersianDigits(plannedSum)} دقیقه) کمتر از طول بازه (${toPersianDigits(slotDur)} دقیقه) است.`,
+                                        actualExceeded && `تداخل واقعی: مجموع عملکرد (${toPersianDigits(actualSum)} دقیقه) بیشتر از طول بازه (${toPersianDigits(slotDur)} دقیقه) است.`,
+                                        actualDeficit && `عدم تطابق واقعی: مجموع عملکرد (${toPersianDigits(actualSum)} دقیقه) کمتر از مقدار برنامه‌ریزی‌شده (${toPersianDigits(plannedSum)} دقیقه) است.`
+                                      ].filter(Boolean).join("\n")
+                                    }
+                                  >
+                                    <AlertTriangle className="h-3 w-3" />
+                                  </div>
+                                )}
+                                {progressPercent > 0 && (
+                                  <div
+                                    className="flex items-center justify-center gap-1.5"
+                                    title={`تحقق بازه: ${toPersianDigits(progressPercent)}٪ (هدف: ${toPersianDigits(effectiveThreshold)}٪)`}
+                                  >
+                                    <span className={`text-[10px] font-mono font-semibold ${isPassedThreshold ? "text-emerald-400" : "text-amber-400"}`}>
+                                      {toPersianDigits(progressPercent)}٪
+                                    </span>
+                                    <div className="w-10 h-[2px] rounded-full overflow-hidden" style={{ backgroundColor: hairline }}>
+                                      <div
+                                        className={`h-full ${isPassedThreshold ? "bg-emerald-500" : "bg-amber-500"}`}
+                                        style={{ width: `${progressPercent}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                )}
                               </div>
                             )}
                           </td>
 
                           {/* درس اصلی برنامه‌ریزی‌شده */}
-                          <td className="py-2 px-1 border-x" style={{ borderColor: hairline, width: 70 }}>
+                          <td className="py-2 px-1 border-x w-[5rem] min-w-[5rem] max-w-[5rem]" style={{ borderColor: hairline }}>
                             <input
                               type="text"
                               dir="ltr"
@@ -1625,30 +1720,14 @@ export default function PlannerView() {
                             />
                           </td>
 
-                          {/* ستون سوم برنامه‌ریزی‌شده */}
-                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 76 }}>
+                          {/* استراحت برنامه‌ریزی‌شده */}
+                          <td className="py-2 px-1 border-l w-[5rem] min-w-[5rem] max-w-[5rem]" style={{ borderColor: hairline }}>
                             <input
                               type="text"
                               dir="ltr"
                               data-row={rowIndex}
                               data-col={2}
                               onKeyDown={(e) => handleKeyDown(e, rowIndex, 2)}
-                              onFocus={(e) => e.target.select()}
-                              value={entry.plan_extra || ""}
-                              onChange={(e) => handleCellChange(entry.id, "plan_extra", e.target.value)}
-                              placeholder="—"
-                              className="w-full bg-transparent border-0 py-1 text-[12.5px] font-mono tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-sky-500/70 rounded-lg text-sky-400 font-semibold transition-colors placeholder:opacity-35"
-                            />
-                          </td>
-
-                          {/* استراحت برنامه‌ریزی‌شده */}
-                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 70 }}>
-                            <input
-                              type="text"
-                              dir="ltr"
-                              data-row={rowIndex}
-                              data-col={3}
-                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 3)}
                               onFocus={(e) => e.target.select()}
                               value={entry.plan_rest}
                               onChange={(e) => handleCellChange(entry.id, "plan_rest", e.target.value)}
@@ -1657,8 +1736,24 @@ export default function PlannerView() {
                             />
                           </td>
 
+                          {/* ستون سوم برنامه‌ریزی‌شده */}
+                          <td className="py-2 px-1 border-l w-[5rem] min-w-[5rem] max-w-[5rem]" style={{ borderColor: hairline }}>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              data-row={rowIndex}
+                              data-col={3}
+                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 3)}
+                              onFocus={(e) => e.target.select()}
+                              value={entry.plan_extra || ""}
+                              onChange={(e) => handleCellChange(entry.id, "plan_extra", e.target.value)}
+                              placeholder="—"
+                              className="w-full bg-transparent border-0 py-1 text-[12.5px] font-mono tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-sky-500/70 rounded-lg text-sky-400 font-semibold transition-colors placeholder:opacity-35"
+                            />
+                          </td>
+
                           {/* تایم واقعی درس اصلی */}
-                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 70 }}>
+                          <td className="py-2 px-1 border-l w-[5rem] min-w-[5rem] max-w-[5rem]" style={{ borderColor: hairline }}>
                             <input
                               type="text"
                               dir="ltr"
@@ -1673,30 +1768,14 @@ export default function PlannerView() {
                             />
                           </td>
 
-                          {/* تایم واقعی ستون سوم */}
-                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 76 }}>
+                          {/* تایم واقعی استراحت */}
+                          <td className="py-2 px-1 border-l w-[5rem] min-w-[5rem] max-w-[5rem]" style={{ borderColor: hairline }}>
                             <input
                               type="text"
                               dir="ltr"
                               data-row={rowIndex}
                               data-col={5}
                               onKeyDown={(e) => handleKeyDown(e, rowIndex, 5)}
-                              onFocus={(e) => e.target.select()}
-                              value={entry.actual_extra || ""}
-                              onChange={(e) => handleCellChange(entry.id, "actual_extra", e.target.value)}
-                              placeholder="—"
-                              className="w-full bg-transparent border-0 py-1 text-[12.5px] font-mono tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-sky-500/70 rounded-lg text-sky-400 font-semibold transition-colors placeholder:opacity-35"
-                            />
-                          </td>
-
-                          {/* تایم واقعی استراحت */}
-                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 70 }}>
-                            <input
-                              type="text"
-                              dir="ltr"
-                              data-row={rowIndex}
-                              data-col={6}
-                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 6)}
                               onFocus={(e) => e.target.select()}
                               value={entry.actual_rest}
                               onChange={(e) => handleCellChange(entry.id, "actual_rest", e.target.value)}
@@ -1705,8 +1784,24 @@ export default function PlannerView() {
                             />
                           </td>
 
+                          {/* تایم واقعی ستون سوم */}
+                          <td className="py-2 px-1 border-l w-[5rem] min-w-[5rem] max-w-[5rem]" style={{ borderColor: hairline }}>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              data-row={rowIndex}
+                              data-col={6}
+                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 6)}
+                              onFocus={(e) => e.target.select()}
+                              value={entry.actual_extra || ""}
+                              onChange={(e) => handleCellChange(entry.id, "actual_extra", e.target.value)}
+                              placeholder="—"
+                              className="w-full bg-transparent border-0 py-1 text-[12.5px] font-mono tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-sky-500/70 rounded-lg text-sky-400 font-semibold transition-colors placeholder:opacity-35"
+                            />
+                          </td>
+
                           {/* موضوع / فعالیت */}
-                          <td className="py-2 px-3 relative">
+                          <td className="py-2 px-3 min-w-[14rem] relative">
                             <div className="flex items-center gap-2 justify-between">
                               <div className="flex-1 min-w-0 relative">
                                 {focusedSubjectId === entry.id ? (
@@ -2018,11 +2113,11 @@ export default function PlannerView() {
                           </td>
 
                           {/* حذف ردیف */}
-                          <td className="py-2 px-1 text-center" style={{ width: 40 }}>
+                          <td className="py-2 px-1 text-center w-12 min-w-[3rem]">
                             <button
                               type="button"
                               onClick={() => handleDeleteRow(entry.id)}
-                              className="opacity-30 group-hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg hover:bg-rose-500/12 hover:text-rose-400 transition-all cursor-pointer"
+                              className="opacity-30 group-hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg hover:bg-rose-500/12 hover:text-rose-400 transition-all cursor-pointer inline-flex items-center justify-center"
                               style={{ color: fgMuted }}
                               title="حذف این بازه"
                             >
@@ -2545,12 +2640,29 @@ function AnalyticsSection({
   const [selectedActivityIds, setSelectedActivityIds] = useState<string[]>([]);
   const [selectedTagsByActivity, setSelectedTagsByActivity] = useState<Record<string, string[]>>({});
 
+  const lastPlannerRawRef = useRef<string | null>(
+    typeof localStorage !== "undefined" ? localStorage.getItem("focusflow_planner") : null
+  );
+
   // همگام‌سازی لحظه‌ای داده‌ها با تغییرات برنامه
   useEffect(() => {
-    const refreshData = () => {
-      setTasks(TaskStore.list());
-      setActivities(RecurringActivityStore.list());
-      setPlannerRefreshTick((t) => t + 1);
+    const refreshData = (e?: Event) => {
+      const changedKey = (e as CustomEvent<{ key?: string }> | undefined)?.detail?.key;
+      if (e?.type === "focusflow-data-changed" && changedKey === "focusflow_app_settings") {
+        return;
+      }
+
+      const nextTasks = TaskStore.list();
+      setTasks((prev) => (JSON.stringify(prev) === JSON.stringify(nextTasks) ? prev : nextTasks));
+      const nextActivities = RecurringActivityStore.list();
+      setActivities((prev) => (JSON.stringify(prev) === JSON.stringify(nextActivities) ? prev : nextActivities));
+
+      const currentPlannerRaw =
+        typeof localStorage !== "undefined" ? localStorage.getItem("focusflow_planner") : null;
+      if (currentPlannerRaw !== lastPlannerRawRef.current) {
+        lastPlannerRawRef.current = currentPlannerRaw;
+        setPlannerRefreshTick((t) => t + 1);
+      }
     };
     window.addEventListener("focusflow-data-changed", refreshData);
     window.addEventListener("focusflow-db-synced", refreshData);

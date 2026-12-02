@@ -1241,6 +1241,33 @@ const DEFAULT_TIME_SLOTS = [
   "21:00 - 22:30"
 ];
 
+function arePlannerEntriesContentEqual(a: PlannerEntry, b: PlannerEntry): boolean {
+  return (
+    a.id === b.id &&
+    (a.date || "") === (b.date || "") &&
+    (a.time_slot || "") === (b.time_slot || "") &&
+    Boolean(a.is_checked) === Boolean(b.is_checked) &&
+    (a.plan_main || "") === (b.plan_main || "") &&
+    (a.plan_extra || "") === (b.plan_extra || "") &&
+    (a.plan_side || "") === (b.plan_side || "") &&
+    (a.plan_rest || "") === (b.plan_rest || "") &&
+    (a.plan_music || "") === (b.plan_music || "") &&
+    (a.actual_main || "") === (b.actual_main || "") &&
+    (a.actual_extra || "") === (b.actual_extra || "") &&
+    (a.actual_side || "") === (b.actual_side || "") &&
+    (a.actual_rest || "") === (b.actual_rest || "") &&
+    (a.actual_music || "") === (b.actual_music || "") &&
+    (a.subject || "") === (b.subject || "") &&
+    (a.created_date || "") === (b.created_date || "") &&
+    (Number(a.order) || 0) === (Number(b.order) || 0) &&
+    (a.task_id ?? null) === (b.task_id ?? null) &&
+    (a.habit_id ?? null) === (b.habit_id ?? null) &&
+    (a.custom_threshold ?? null) === (b.custom_threshold ?? null) &&
+    (a.timer_started_at ?? null) === (b.timer_started_at ?? null) &&
+    (Number(a.elapsed_seconds) || 0) === (Number(b.elapsed_seconds) || 0)
+  );
+}
+
 export const PlannerStore = {
   listByDate(date: string): PlannerEntry[] {
     let list = getStore<PlannerEntry>(PLANNER_KEY);
@@ -1316,8 +1343,9 @@ export const PlannerStore = {
                              !(e.plan_rest || "").trim() && 
                              !(e.plan_music || "").trim() &&
                              !(e.subject || "").trim();
+          const isTimerEmpty = !(e.elapsed_seconds && e.elapsed_seconds > 0) && !e.timer_started_at;
           const isLinkEmpty = !e.task_id && !e.habit_id && !e.custom_threshold;
-          return isCheckedEmpty && isActualEmpty && isPlanEmpty && isLinkEmpty;
+          return isCheckedEmpty && isActualEmpty && isPlanEmpty && isTimerEmpty && isLinkEmpty;
         });
 
         if (isUntouched) {
@@ -1328,14 +1356,14 @@ export const PlannerStore = {
             sortedExisting.every((entry, idx) => {
               const slot = expectedSlots[idx];
               return (
-                entry.time_slot === slot.time_slot &&
-                (entry.plan_main || "") === slot.plan_main &&
-                (entry.plan_extra || "") === slot.plan_extra &&
-                (entry.plan_side || "") === slot.plan_side &&
-                (entry.plan_rest || "") === slot.plan_rest &&
-                (entry.plan_music || "") === slot.plan_music &&
-                (entry.subject || "") === slot.subject &&
-                (Number(entry.order) || 0) === slot.order
+                (entry.time_slot || "") === (slot.time_slot || "") &&
+                (entry.plan_main || "") === (slot.plan_main || "") &&
+                (entry.plan_extra || "") === (slot.plan_extra || "") &&
+                (entry.plan_side || "") === (slot.plan_side || "") &&
+                (entry.plan_rest || "") === (slot.plan_rest || "") &&
+                (entry.plan_music || "") === (slot.plan_music || "") &&
+                (entry.subject || "") === (slot.subject || "") &&
+                (Number(entry.order) || 0) === (Number(slot.order) || 0)
               );
             });
 
@@ -1377,17 +1405,27 @@ export const PlannerStore = {
   },
   saveAll(list: PlannerEntry[]): void {
     const now = Date.now();
+    const prevList = getStore<PlannerEntry>(PLANNER_KEY);
     const prevMap = new Map<string, PlannerEntry>();
-    for (const item of getStore<PlannerEntry>(PLANNER_KEY)) {
+    for (const item of prevList) {
       prevMap.set(item.id, item);
     }
-    const nextList = list.map((entry) => {
+    let anyChanged = prevList.length !== list.length;
+    const nextList = list.map((entry, index) => {
       const prev = prevMap.get(entry.id);
-      if (!prev || JSON.stringify(prev) !== JSON.stringify(entry)) {
+      const prevAtIdx = prevList[index];
+      if (!prevAtIdx || prevAtIdx.id !== entry.id) {
+        anyChanged = true;
+      }
+      if (!prev || !arePlannerEntriesContentEqual(prev, entry)) {
+        anyChanged = true;
         return { ...entry, updated_at: now };
       }
-      return entry;
+      return prev;
     });
+    if (!anyChanged) {
+      return;
+    }
     setStore(PLANNER_KEY, nextList);
   },
   create(date: string, data: Partial<PlannerEntry>): PlannerEntry {
@@ -1525,12 +1563,47 @@ export const PlannerStore = {
     const list = getStore<PlannerEntry>(PLANNER_KEY);
     const idx = list.findIndex((e) => e.id === id);
     if (idx === -1) return null;
-    list[idx] = { ...list[idx], ...data, updated_at: Date.now() };
+    const prev = list[idx];
+    const candidate: PlannerEntry = { ...prev, ...data };
+    if (arePlannerEntriesContentEqual(prev, candidate)) {
+      return prev;
+    }
+    list[idx] = { ...candidate, updated_at: Date.now() };
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(`focusflow_custom_applied_${list[idx].date}`, "custom");
     }
     setStore(PLANNER_KEY, list);
     return list[idx];
+  },
+  batchUpdate(updates: Array<{ id: string; data: Partial<PlannerEntry> }>): boolean {
+    if (updates.length === 0) return false;
+    const list = getStore<PlannerEntry>(PLANNER_KEY);
+    const indexById = new Map<string, number>();
+    list.forEach((item, idx) => indexById.set(item.id, idx));
+
+    const now = Date.now();
+    let changed = false;
+    const touchedDates = new Set<string>();
+
+    for (const { id, data } of updates) {
+      const idx = indexById.get(id);
+      if (idx === undefined) continue;
+      const prev = list[idx];
+      const candidate: PlannerEntry = { ...prev, ...data };
+      if (arePlannerEntriesContentEqual(prev, candidate)) continue;
+      list[idx] = { ...candidate, updated_at: now };
+      touchedDates.add(prev.date);
+      changed = true;
+    }
+
+    if (!changed) return false;
+    if (typeof localStorage !== "undefined") {
+      touchedDates.forEach((d) => {
+        localStorage.setItem(`focusflow_custom_applied_${d}`, "custom");
+      });
+    }
+    setStore(PLANNER_KEY, list);
+    return true;
   },
   delete(id: string): void {
     const now = Date.now();
@@ -1605,8 +1678,8 @@ export const PlannerStore = {
     // برای هر تاریخ آینده، بررسی می‌کنیم که آیا دست‌نخورده (فاقد عملکرد واقعی) است یا خیر
     const datesToRemove = futureDates.filter(date => {
       // اگر روی این روز در آینده، الگوی اختصاصی به طور دستی اعمال شده باشد، نباید آن را حذف کنیم تا باقی بماند
-      if (typeof window !== "undefined" && window.localStorage) {
-        if (window.localStorage.getItem(`focusflow_custom_applied_${date}`)) {
+      if (typeof localStorage !== "undefined") {
+        if (localStorage.getItem(`focusflow_custom_applied_${date}`)) {
           return false;
         }
       }
@@ -1615,7 +1688,7 @@ export const PlannerStore = {
       // اگر کلاً سطری نداشت، نیازی به حذف نیست
       if (dayEntries.length === 0) return false;
       
-      // بررسی می‌کنیم که آیا تمام سطرها فاقد تیک و فاقد زمان واقعی هستند (یعنی دست‌نخورده از نظر اجرا)
+      // بررسی می‌کنیم که آیا تمام سطرها فاقد تیک و فاقد زمان واقعی و فاقد تایمر هستند (یعنی دست‌نخورده از نظر اجرا)
       return dayEntries.every(e => {
         const isCheckedEmpty = !e.is_checked;
         const isActualEmpty = !(e.actual_main || "").trim() && 
@@ -1623,8 +1696,9 @@ export const PlannerStore = {
                              !(e.actual_side || "").trim() && 
                              !(e.actual_rest || "").trim() && 
                              !(e.actual_music || "").trim();
+        const isTimerEmpty = !(e.elapsed_seconds && e.elapsed_seconds > 0) && !e.timer_started_at;
         
-        return isCheckedEmpty && isActualEmpty;
+        return isCheckedEmpty && isActualEmpty && isTimerEmpty;
       });
     });
     
@@ -2180,6 +2254,8 @@ export function importDatabase(jsonString: string, forceOverride: boolean = fals
       return false;
     }
     
+    const prevAppSettingsRaw = localStorage.getItem("focusflow_app_settings");
+
     BACKUP_KEYS.forEach((key) => {
       if (parsed[key] !== undefined) {
         if (Array.isArray(parsed[key]) || typeof parsed[key] === "object") {
@@ -2378,10 +2454,13 @@ export function importDatabase(jsonString: string, forceOverride: boolean = fals
     }
 
     // ۶. اطلاع‌رسانی سراسری به سیستم‌های اندروید و فرانت‌اند برای زمان‌بندی مجدد خودکار آلارم‌ها و بروزرسانی نما
+    const nextAppSettingsRaw = localStorage.getItem("focusflow_app_settings");
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("focusflow-prayer-settings-changed"));
       window.dispatchEvent(new CustomEvent("focusflow-srs-reminder-changed"));
-      window.dispatchEvent(new CustomEvent("focusflow-app-settings-changed"));
+      if (forceOverride || nextAppSettingsRaw !== prevAppSettingsRaw) {
+        window.dispatchEvent(new CustomEvent("focusflow-app-settings-changed"));
+      }
       window.dispatchEvent(new CustomEvent("focusflow-taharat-changed"));
       window.dispatchEvent(new CustomEvent("focusflow-reminders-reschedule"));
       window.dispatchEvent(new CustomEvent("focusflow-data-changed", { detail: { key: "database_import" } }));
