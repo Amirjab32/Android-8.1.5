@@ -13,11 +13,17 @@ import {
   PostponeStore,
   RecurringActivityStore,
   Task,
+  TaskInterval,
   TaskStore,
   TimelineEntryStore,
   TopicStore,
   calculateHabitStreak,
 } from "./store";
+import {
+  TaharatStore,
+  formatDurationPersian,
+  formatShamsiDateTime,
+} from "./taharat";
 import {
   MONTH_NAMES,
   addDays,
@@ -854,10 +860,15 @@ export interface ExternalAiPatchPlannerSlot {
   plan_rest: string;
   subject: string;
   task_id?: string | null;
+  actual_main?: string;
+  actual_rest?: string;
+  is_checked?: boolean;
 }
 
 export interface ExternalAiPatchPlannerDay {
   date: string;
+  mode?: "merge" | "replace_day";
+  delete_entry_ids?: string[];
   slots: ExternalAiPatchPlannerSlot[];
 }
 
@@ -999,8 +1010,16 @@ export interface ParsedExternalPatchResult {
     plannerDays: Array<
       ParsedExternalPatchPreviewItem<ExternalAiPatchPlannerDay> & {
         shamsiDate: string;
+        mode: "merge" | "replace_day";
         validSlotCount: number;
         existingSlotIds: string[];
+        hasExistingActualData: boolean;
+        deleteEntryInfos: Array<{
+          id: string;
+          found: boolean;
+          time_slot?: string;
+          subject?: string;
+        }>;
         slotRefResolutions?: Record<number, { ref: string; resolvedTitle?: string; found: boolean }>;
       }
     >;
@@ -1145,6 +1164,53 @@ function getLocalIsoDateFromTimestamp(ts: number): string {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 }
 
+function formatTaskRecentIntervals(intervals?: TaskInterval[]): string {
+  if (!Array.isArray(intervals) || intervals.length === 0) return "";
+  const valid = intervals
+    .filter(
+      (iv) =>
+        iv &&
+        typeof iv.started_at === "number" &&
+        Number.isFinite(iv.started_at) &&
+        iv.started_at > 0 &&
+        typeof iv.ended_at === "number" &&
+        Number.isFinite(iv.ended_at) &&
+        iv.ended_at >= iv.started_at
+    )
+    .sort((a, b) => a.started_at - b.started_at)
+    .slice(-2);
+  if (valid.length === 0) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return valid
+    .map((iv) => {
+      const s = new Date(iv.started_at);
+      const e = new Date(iv.ended_at);
+      return `${pad(s.getHours())}:${pad(s.getMinutes())}-${pad(e.getHours())}:${pad(e.getMinutes())}`;
+    })
+    .join("، ");
+}
+
+function formatTaharatReadOnlySection(nowMs: number): string {
+  const state = TaharatStore.getState();
+  const statusLabel = state.currentStatus === "pak" ? "پاک" : "جنابت";
+  const currentElapsedMs = Math.max(0, nowMs - state.currentStartedAt);
+  const currentElapsedText = formatDurationPersian(currentElapsedMs, false);
+  const startedInfo = formatShamsiDateTime(state.currentStartedAt);
+  const line1 = `وضعیت طهارت (فقط خواندنی — بدون امکان تغییر در پچ): ${state.currentStatus} (${statusLabel}) | مدت سپری‌شده در حالت فعلی: ${currentElapsedText} (از ${startedInfo.shortDateText} ${startedInfo.timeText})`;
+
+  const recentEvents = state.history.slice(0, 5);
+  if (recentEvents.length === 0) {
+    return `${line1}\n  - ۵ رویداد اخیر: هنوز تغییری ثبت نشده است.`;
+  }
+  const eventTokens = recentEvents.map((ev) => {
+    const startDt = formatShamsiDateTime(ev.startedAt);
+    const endDt = formatShamsiDateTime(ev.endedAt);
+    const dur = formatDurationPersian(Math.max(0, ev.endedAt - ev.startedAt), false);
+    return `${ev.status} (${startDt.shortDateText} ${startDt.timeText}-${endDt.timeText}، ${dur})`;
+  });
+  return `${line1}\n  - ۵ رویداد اخیر: ${eventTokens.join(" | ")}`;
+}
+
 function getTaskDoneDate(t: Task): string {
   if (t.completed_at && Number.isFinite(t.completed_at)) {
     return getLocalIsoDateFromTimestamp(t.completed_at);
@@ -1271,6 +1337,12 @@ export function buildExternalAiBriefing(options?: {
     `  ۲) فقط وقتی کاربر دقیقاً گفت «پچ نهایی رو بده» (یا درخواست پچ کرد)، یک یا چند بلوک JSON کوچک داخل \`\`\`json ... \`\`\` با ساختار استاندارد \`focusflow_patch_v2\` برگردان (نسخه \`focusflow_patch_v1\` هم همچنان پشتیبانی می‌شود).`,
     `  ۳) هیچ‌وقت فایل کامل db.json را بازسازی نکن! فقط فیلدهای موردنیاز را بفرست و شناسه‌های \`taskId\`، \`entryId\`، \`noteId\`، \`folderId\`، \`activityId\`، \`habitId\`، \`topicId\`، \`memoryId\`، \`presetId\` و \`targetId\` را دقیقاً بدون تغییر از بخش‌های (ب) و (ج) کپی کن.`,
     `  ۴) اگر پچ طولانی است (مثلاً بیش از ۳۵۰ تا ۴۰۰ خط JSON)، می‌توانی خروجی را در ۲ تا ۳ بخش با همین فرمت \`focusflow_patch_v2\` بفرستی (بخش ۱: تسک‌ها و حافظه، بخش ۲: پلنر و تمپلیت، بخش ۳: نوت/عادت/SRS/انگیزه). روی \`create_tasks\` فیلد \`client_ref\` بگذار و در \`update_planner\` از \`"task_id": "@ref:<client_ref>"\` برای اتصال خودکار تسک تازه‌ساخته‌شده به پارت پلنر استفاده کن.`,
+    `  ۵) قوانین مهم برای \`update_planner\`:`,
+    `     • هر روز در \`update_planner\` دارای فیلد \`"mode": "merge" | "replace_day"\` است (پیش‌فرض \`"merge"\`).`,
+    `     • وقتی بخشی از روز گذشته و ثبت زمانی دارد (معمولاً **امروز**)، از \`"mode": "merge"\` استفاده کن و فقط \`entryId\`های باقی‌مانده روز را ویرایش کن (یا در صورت نیاز \`delete_entry_ids\` بده) تا سابقه تایم‌های ثبت‌شده صبح پاک نشود.`,
+    `     • برای **روزهای آینده** یا وقتی کل روز باید از صفر تمیز چیده شود، از \`"mode": "replace_day"\` استفاده کن.`,
+    `     • فیلدهای \`actual_main\`، \`actual_rest\` و \`is_checked\` در اسلات‌های پلنر **اختیاری** هستند و نباید آن‌ها را تغییر دهی، مگر اینکه کاربر صراحتاً درخواست اصلاح یا پر کردن زمان واقعی/تیک را کرده باشد.`,
+    `     • در فیلد \`subject\` اسلات‌های پلنر از پرانتز \`(...)\` و خط‌تیره اضافه که توسط پارسر پلنر به \`#هشتگ\` تبدیل می‌شوند پرهیز کن و عنوان را ساده بنویس.`,
     `- ساختار استاندارد پچ \`focusflow_patch_v2\` (هر فیلد اختیاری است):`,
     `{`,
     `  "format": "focusflow_patch_v2",`,
@@ -1280,7 +1352,7 @@ export function buildExternalAiBriefing(options?: {
     `  "delete_tasks": [{ "taskId": "...", "reason": "علت حذف" }],`,
     `  "reschedule_overdue": [{ "mode": "to_date|spread_daily", "startDate": "YYYY-MM-DD", "maxPerDay": 4, "taskIds": ["اختیاری"] }],`,
     `  "bulk_reschedule_by_tags": [{ "tags": ["ریاضی"], "shiftDays": 1, "newScheduledDate": "YYYY-MM-DD" }],`,
-    `  "update_planner": [{ "date": "YYYY-MM-DD", "slots": [{ "entryId": "اختیاری برای آپدیت سطر موجود", "time_slot": "07:30 - 09:00", "plan_main": "90", "plan_rest": "15", "subject": "عنوان", "task_id": "taskId یا @ref:<client_ref> یا null" }] }],`,
+    `  "update_planner": [{ "date": "YYYY-MM-DD", "mode": "merge|replace_day", "delete_entry_ids": ["اختیاری در حالت merge"], "slots": [{ "entryId": "اختیاری برای آپدیت سطر موجود", "time_slot": "07:30 - 09:00", "plan_main": "90", "plan_rest": "15", "subject": "عنوان ساده", "task_id": "taskId یا @ref:<client_ref> یا null", "actual_main": "اختیاری", "actual_rest": "اختیاری", "is_checked": false }] }],`,
     `  "update_planner_preset": { "mode": "update_active|create_and_activate|update_by_id", "presetId": "اختیاری", "name": "نام الگو", "activate": true, "slots": [{ "time_slot": "07:30 - 09:00", "plan_main": "90", "plan_rest": "15", "subject": "عنوان" }] },`,
     `  "create_notes": [{ "title": "...", "content": "...", "folder_id": "folderId یا null", "tags": ["..."], "is_pinned": false }],`,
     `  "format_notes": [{ "noteId": "...", "newTitle": "اختیاری", "newContent": "متن کامل جدید" }],`,
@@ -1337,8 +1409,13 @@ export function buildExternalAiBriefing(options?: {
 
   const sorted30Dates = Array.from(plannerByDate30.keys()).sort();
 
+  const yesterdayGreg = addDays(todayGreg, -1);
+  const hourly7StartGreg = addDays(todayGreg, -7);
+  const hourly7Lines: string[] = [];
+
   for (const d of sorted30Dates) {
-    const day = summarizePlannerDay(plannerByDate30.get(d)!);
+    const daySlots = plannerByDate30.get(d)!;
+    const day = summarizePlannerDay(daySlots);
     if (!day) continue;
     const ratio = day.planMain > 0 ? Math.round((day.actualMain / day.planMain) * 100) : 0;
     activeDayLines.push(
@@ -1351,6 +1428,33 @@ export function buildExternalAiBriefing(options?: {
       sum7Plan += day.planMain;
       sum7Actual += day.actualMain;
       count7 += 1;
+    }
+
+    if (d >= hourly7StartGreg && d <= yesterdayGreg) {
+      const sortedSlots = [...daySlots].sort(
+        (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)
+      );
+      const slotTokens: string[] = [];
+      for (const s of sortedSlots) {
+        const pm = parseMinutesValue(s.plan_main);
+        const amRaw = parseMinutesValue(s.actual_main);
+        const elapsedMin = Math.floor((s.elapsed_seconds || 0) / 60);
+        const am = amRaw > 0 ? amRaw : elapsedMin;
+        const ar = parseMinutesValue(s.actual_rest, true);
+        if (pm === 0 && am === 0 && ar === 0) continue;
+
+        const parts: string[] = [];
+        if (pm > 0) parts.push(`برنامه ${pm}د`);
+        if (am > 0 || pm > 0) parts.push(`واقعی ${am}د`);
+        if (ar > 0) parts.push(`استراحت ${ar}د`);
+
+        const compactSlot =
+          (s.time_slot || "").trim().replace(/\s*-\s*/g, "-") || "00:00-00:00";
+        slotTokens.push(`${compactSlot} [${parts.join(" | ")}]`);
+      }
+      if (slotTokens.length > 0) {
+        hourly7Lines.push(`  - ${toShamsiShort(d)}: ${slotTokens.join(" | ")}`);
+      }
     }
   }
 
@@ -1404,7 +1508,9 @@ export function buildExternalAiBriefing(options?: {
       const mins = Math.round((t.elapsed_seconds || 0) / 60);
       const tags = t.tags?.length ? ` [${t.tags.map((g) => `#${g}`).join(" ")}]` : "";
       const d = t.scheduled_date || t.created_date;
-      return `  - ${t.title}${tags}: ${mins}د (${toShamsiShort(d)})`;
+      const intervalSummary = formatTaskRecentIntervals(t.intervals);
+      const intervalSuffix = intervalSummary ? ` [${intervalSummary}]` : "";
+      return `  - ${t.title}${tags}: ${mins}د (${toShamsiShort(d)})${intervalSuffix}`;
     });
 
   const sortedTimeline = [...allTimeline].sort((a, b) =>
@@ -1438,6 +1544,8 @@ export function buildExternalAiBriefing(options?: {
     (p) => `  - ${p.shamsiDate}: +${p.shiftDays} روز (${p.taskCount} تسک) — علت: ${p.reason}`
   );
 
+  const taharatSection = formatTaharatReadOnlySection(nowMs);
+
   const sectionB = [
     `=== ب) کارنامه رفتاری ۳۰ روز اخیر ===`,
     `امروز: ${todayShamsi()} (${todayShamsiShort()} | ${todayGreg}) | ساعت: ${currentTime}`,
@@ -1446,6 +1554,7 @@ export function buildExternalAiBriefing(options?: {
     pinnedOrTopMemories.length > 0 ? `خاطرات تلخ انگیزشی:\n${pinnedOrTopMemories.join("\n")}` : "",
     `خلاصه پلنر ۳۰ روز اخیر (${count30} روز فعال): میانگین ۳۰روزه ${avg30Actual}د از ${avg30Plan}د (${avg30Ratio}%) | میانگین ۷روزه ${avg7Actual}د از ${avg7Plan}د (${avg7Ratio}%)`,
     activeDayLines.length > 0 ? activeDayLines.join("\n") : "  - داده‌ای در پلنر ۳۰ روز اخیر ثبت نشده است.",
+    hourly7Lines.length > 0 ? `تاریخچه ساعتی ۷ روز اخیر پلنر (تا دیروز):\n${hourly7Lines.join("\n")}` : "",
     tagAvgLines.length > 0 ? `میانگین زمان واقعی بر حسب هشتگ:\n${tagAvgLines.join("\n")}` : "",
     actAvgLines.length > 0 ? `میانگین زمان واقعی بر حسب فعالیت:\n${actAvgLines.join("\n")}` : "",
     recentDoneTasks.length > 0 ? `۱۵ تسک تکمیل‌شده اخیر:\n${recentDoneTasks.join("\n")}` : "",
@@ -1453,6 +1562,7 @@ export function buildExternalAiBriefing(options?: {
     habitLines.length > 0 ? `ماتریس عادت‌های ماه جاری شمسی (${curMonthLabel}):\n${habitLines.join("\n")}` : "",
     `مرور فاصله‌دار (SRS): ${dueTopics.length} موضوع موعددار از کل ${allTopics.length} موضوع${dueTopicLines.length > 0 ? `\n${dueTopicLines.join("\n")}` : ""}`,
     `تعویق اضطراری این ماه (${postponeState.monthKey}): ${postponeState.remainingTokens} توکن باقیمانده از ۵ | دفعات ثبت‌شده: ${postponeState.history.length}${recentPostpones.length > 0 ? `\n${recentPostpones.join("\n")}` : ""}`,
+    taharatSection,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -1471,10 +1581,12 @@ export function buildExternalAiBriefing(options?: {
   const openTaskLines = sortedOpenTasks.map((t, idx) => {
     const mins = Math.round((t.elapsed_seconds || 0) / 60);
     const tags = t.tags?.length ? ` | tags=${t.tags.map((g) => `#${g}`).join(",")}` : "";
+    const intervalSummary = mins > 0 ? formatTaskRecentIntervals(t.intervals) : "";
+    const intervalInfo = intervalSummary ? ` | intervals=${intervalSummary}` : "";
     const parsedLines = parseDescriptionLines(t.description || "").filter((l) => l.isCheckable);
     const doneSub = parsedLines.filter((l) => l.isChecked).length;
     const subInfo = parsedLines.length > 0 ? ` | subtasks=${doneSub}/${parsedLines.length}` : "";
-    let line = `- [taskId=${t.id} | pri=${t.priority} | date=${t.scheduled_date || "none"} | status=${t.status} | spent=${mins}m${tags}${subInfo}] ${t.title}`;
+    let line = `- [taskId=${t.id} | pri=${t.priority} | date=${t.scheduled_date || "none"} | status=${t.status} | spent=${mins}m${intervalInfo}${tags}${subInfo}] ${t.title}`;
     if (idx < 20 && parsedLines.length > 0) {
       const subText = parsedLines
         .slice(0, 15)
@@ -1499,10 +1611,14 @@ export function buildExternalAiBriefing(options?: {
 
   const formatPlannerDayWithIds = (dateStr: string, label: string): string => {
     const slots = PlannerStore.listByDate(dateStr);
-    const lines = slots.map(
-      (s) =>
-        `  - [entryId=${s.id}] ${s.time_slot} | subject="${s.subject || ""}" | plan_main="${s.plan_main || ""}" | plan_rest="${s.plan_rest || ""}" | actual_main="${s.actual_main || ""}" | actual_rest="${s.actual_rest || ""}" | task_id=${s.task_id ? `"${s.task_id}"` : "null"} | checked=${s.is_checked ? "true" : "false"}`
-    );
+    const lines = slots.map((s) => {
+      const elapsedMin = Math.floor((s.elapsed_seconds || 0) / 60);
+      const isRunning =
+        typeof s.timer_started_at === "number" &&
+        Number.isFinite(s.timer_started_at) &&
+        s.timer_started_at > 0;
+      return `  - [entryId=${s.id}] ${s.time_slot} | subject="${s.subject || ""}" | plan_main="${s.plan_main || ""}" | plan_rest="${s.plan_rest || ""}" | actual_main="${s.actual_main || ""}" | actual_rest="${s.actual_rest || ""}" | task_id=${s.task_id ? `"${s.task_id}"` : "null"} | checked=${s.is_checked ? "true" : "false"} | elapsed_min=${elapsedMin} | running=${isRunning ? "true" : "false"}`;
+    });
     return `${label} (${toShamsiShort(dateStr)} | ${dateStr}):\n${lines.join("\n")}`;
   };
 
@@ -2137,7 +2253,15 @@ export function mergeExternalAiPatches(
   const manage_srs: any[] = [];
   const memory_updates: any[] = [];
 
-  const plannerDaysByDate = new Map<string, { date: string; slots: any[] }>();
+  const plannerDaysByDate = new Map<
+    string,
+    {
+      date: string;
+      mode?: "merge" | "replace_day";
+      delete_entry_ids?: string[];
+      slots: any[];
+    }
+  >();
   const plannerDateOrder: string[] = [];
   let update_planner_preset: any = undefined;
   let hasMotivation = false;
@@ -2192,6 +2316,20 @@ export function mergeExternalAiPatches(
           bucket = { date, slots: [] };
           plannerDaysByDate.set(date, bucket);
           plannerDateOrder.push(date);
+        }
+        if (day.mode === "replace_day" || day.mode === "merge") {
+          bucket.mode = day.mode;
+        }
+        if (Array.isArray(day.delete_entry_ids) && day.delete_entry_ids.length > 0) {
+          const existingDel = new Set(bucket.delete_entry_ids || []);
+          for (const rawId of day.delete_entry_ids) {
+            if (typeof rawId === "string" && rawId.trim()) {
+              existingDel.add(rawId.trim());
+            }
+          }
+          if (existingDel.size > 0) {
+            bucket.delete_entry_ids = Array.from(existingDel);
+          }
         }
         for (const slot of slots) {
           if (!slot || typeof slot !== "object") continue;
@@ -2711,25 +2849,78 @@ export function parseExternalAiPatchFromObject(
     for (const rawDay of rawObj.update_planner) {
       if (!rawDay || typeof rawDay !== "object") continue;
       const date = isValidIsoDate(rawDay.date) ? rawDay.date.trim() : "";
+      const mode: "merge" | "replace_day" =
+        rawDay.mode === "replace_day" ? "replace_day" : "merge";
       const rawSlots = Array.isArray(rawDay.slots) ? rawDay.slots : [];
+      const rawDeleteIds = Array.isArray(rawDay.delete_entry_ids)
+        ? Array.from(
+            new Set<string>(
+              rawDay.delete_entry_ids
+                .filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
+                .map((x: string) => x.trim())
+            )
+          )
+        : [];
 
-      if (!date || rawSlots.length === 0) {
+      if (
+        !date ||
+        (rawSlots.length === 0 && (mode !== "merge" || rawDeleteIds.length === 0))
+      ) {
         const w = `برنامه پلنر برای تاریخ «${String(rawDay.date || "نامشخص")}» معتبر نیست.`;
         warnings.push(w);
         previewPlannerDays.push({
-          item: { date: date || String(rawDay.date || ""), slots: [] },
+          item: { date: date || String(rawDay.date || ""), mode, slots: [] },
           valid: false,
           warning: w,
           shamsiDate: date ? toShamsiShort(date) : "نامعتبر",
+          mode,
           validSlotCount: 0,
           existingSlotIds: [],
+          hasExistingActualData: false,
+          deleteEntryInfos: [],
           previewLabel: date || "تاریخ نامعتبر",
         });
         continue;
       }
 
       const existingDaySlots = PlannerStore.listByDate(date);
-      const existingDayIdSet = new Set(existingDaySlots.map((s) => s.id));
+      const existingDayById = new Map(existingDaySlots.map((s) => [s.id, s]));
+      const hasExistingActualData = existingDaySlots.some((s) =>
+        Boolean(
+          (s.actual_main || "").trim() ||
+            (s.actual_rest || "").trim() ||
+            s.is_checked ||
+            (s.elapsed_seconds || 0) > 0
+        )
+      );
+
+      const deleteEntryInfos: Array<{
+        id: string;
+        found: boolean;
+        time_slot?: string;
+        subject?: string;
+      }> = [];
+      const validDeleteIds: string[] = [];
+      if (mode === "merge" && rawDeleteIds.length > 0) {
+        for (const delId of rawDeleteIds) {
+          const foundEntry = existingDayById.get(delId);
+          if (foundEntry) {
+            validDeleteIds.push(delId);
+            deleteEntryInfos.push({
+              id: delId,
+              found: true,
+              time_slot: foundEntry.time_slot,
+              subject: foundEntry.subject,
+            });
+          } else {
+            warnings.push(
+              `شناسه حذفی «${delId}» در پلنر تاریخ ${toShamsiShort(date)} یافت نشد.`
+            );
+            deleteEntryInfos.push({ id: delId, found: false });
+          }
+        }
+      }
+
       const slots: ExternalAiPatchPlannerSlot[] = [];
       const slotRefResolutions: Record<
         number,
@@ -2751,7 +2942,22 @@ export function parseExternalAiPatchFromObject(
               ? s.task_id.trim()
               : undefined;
 
-        if (!time_slot && !subject && !plan_main) continue;
+        const hasActualMain =
+          "actual_main" in s && s.actual_main !== undefined && s.actual_main !== null;
+        const hasActualRest =
+          "actual_rest" in s && s.actual_rest !== undefined && s.actual_rest !== null;
+        const hasIsChecked = "is_checked" in s && typeof s.is_checked === "boolean";
+
+        if (
+          !time_slot &&
+          !subject &&
+          !plan_main &&
+          !hasActualMain &&
+          !hasActualRest &&
+          !hasIsChecked
+        ) {
+          continue;
+        }
 
         const slotIdx = slots.length;
         if (typeof task_id === "string" && task_id.startsWith("@ref:")) {
@@ -2786,25 +2992,38 @@ export function parseExternalAiPatchFromObject(
           plan_rest,
           subject,
           ...(task_id !== undefined ? { task_id } : {}),
+          ...(hasActualMain ? { actual_main: String(s.actual_main).trim() } : {}),
+          ...(hasActualRest ? { actual_rest: String(s.actual_rest).trim() } : {}),
+          ...(hasIsChecked ? { is_checked: s.is_checked } : {}),
         });
       }
 
-      if (slots.length === 0) {
-        const w = `هیچ اسلات معتبری برای پلنر تاریخ ${toShamsiShort(date)} وجود ندارد.`;
+      if (slots.length === 0 && (mode !== "merge" || validDeleteIds.length === 0)) {
+        const w = `هیچ اسلات یا حذف معتبری برای پلنر تاریخ ${toShamsiShort(date)} وجود ندارد.`;
         warnings.push(w);
         continue;
       }
 
-      const dayItem: ExternalAiPatchPlannerDay = { date, slots };
+      const dayItem: ExternalAiPatchPlannerDay = {
+        date,
+        mode,
+        ...(mode === "merge" && validDeleteIds.length > 0
+          ? { delete_entry_ids: validDeleteIds }
+          : {}),
+        slots,
+      };
       validPlannerDays.push(dayItem);
       previewPlannerDays.push({
         item: dayItem,
         valid: true,
         shamsiDate: toShamsiShort(date),
+        mode,
         validSlotCount: slots.length,
         existingSlotIds: slots
           .map((sl) => sl.entryId)
-          .filter((id): id is string => Boolean(id && existingDayIdSet.has(id))),
+          .filter((id): id is string => Boolean(id && existingDayById.has(id))),
+        hasExistingActualData,
+        deleteEntryInfos,
         slotRefResolutions,
         previewLabel: `${toShamsiShort(date)} (${date})`,
         previewDetail: `${toPersianDigits(slots.length)} پارت زمانی`,
@@ -3916,41 +4135,91 @@ export async function applyExternalAiPatch(
     }
   }
 
-  // 4. update_planner (resolves @ref:<client_ref>)
+  // 4. update_planner (resolves @ref:<client_ref>, supports merge and replace_day)
   if (applyPlanner && Array.isArray(patch.update_planner)) {
+    const resolvePlannerSlotTaskId = (
+      rawTaskId: string | null | undefined,
+      dateStr: string
+    ): string | null | undefined => {
+      let resolved: string | null | undefined = rawTaskId;
+      if (typeof rawTaskId === "string" && rawTaskId.trim().startsWith("@ref:")) {
+        const refKey = rawTaskId.trim().slice(5).trim();
+        const mappedId = clientRefMap[refKey];
+        if (mappedId) {
+          resolved = mappedId;
+        } else {
+          warnings.push(
+            `مرجع «@ref:${refKey}» در پلنر تاریخ ${toShamsiShort(dateStr)} یافت نشد و لینک تسک خالی گذاشته شد.`
+          );
+          resolved = null;
+        }
+      }
+      return resolved;
+    };
+
     for (const day of patch.update_planner) {
       if (!isValidIsoDate(day.date) || !Array.isArray(day.slots)) continue;
       const dateStr = day.date.trim();
+
+      if (day.mode === "replace_day") {
+        if (day.slots.length === 0) continue;
+        const resolvedSlots = day.slots.map((slot, idx) => {
+          const resolvedTaskId = resolvePlannerSlotTaskId(slot.task_id, dateStr);
+          return {
+            time_slot: slot.time_slot || "00:00 - 00:00",
+            plan_main: slot.plan_main ?? "",
+            plan_rest: slot.plan_rest ?? "",
+            subject: slot.subject ?? "",
+            is_checked: typeof slot.is_checked === "boolean" ? slot.is_checked : false,
+            actual_main: slot.actual_main !== undefined ? slot.actual_main : "",
+            actual_rest: slot.actual_rest !== undefined ? slot.actual_rest : "",
+            task_id: resolvedTaskId !== undefined ? resolvedTaskId : null,
+            order: idx,
+          };
+        });
+        const replaced = PlannerStore.replaceDayEntries(dateStr, resolvedSlots);
+        plannerSlotsUpdated += replaced.length;
+        continue;
+      }
+
+      // Default mode: "merge"
       const existingDaySlots = PlannerStore.listByDate(dateStr);
       const existingDayIds = new Set(existingDaySlots.map((s) => s.id));
 
-      for (const slot of day.slots) {
-        let resolvedTaskId: string | null | undefined = slot.task_id;
-        if (typeof slot.task_id === "string" && slot.task_id.trim().startsWith("@ref:")) {
-          const refKey = slot.task_id.trim().slice(5).trim();
-          const mappedId = clientRefMap[refKey];
-          if (mappedId) {
-            resolvedTaskId = mappedId;
-          } else {
+      if (Array.isArray(day.delete_entry_ids) && day.delete_entry_ids.length > 0) {
+        for (const rawDelId of day.delete_entry_ids) {
+          const delId = typeof rawDelId === "string" ? rawDelId.trim() : "";
+          if (!delId) continue;
+          if (!existingDayIds.has(delId)) {
             warnings.push(
-              `مرجع «@ref:${refKey}» در پلنر تاریخ ${toShamsiShort(dateStr)} یافت نشد و لینک تسک خالی گذاشته شد.`
+              `شناسه «${delId}» برای حذف در پلنر تاریخ ${toShamsiShort(dateStr)} یافت نشد یا متعلق به این روز نبود.`
             );
-            resolvedTaskId = null;
+            continue;
           }
+          PlannerStore.delete(delId);
+          existingDayIds.delete(delId);
+          plannerSlotsUpdated += 1;
         }
+      }
 
+      for (const slot of day.slots) {
+        const resolvedTaskId = resolvePlannerSlotTaskId(slot.task_id, dateStr);
         const entryId = slot.entryId?.trim();
         const existingEntry =
           entryId && existingDayIds.has(entryId) ? PlannerStore.get(entryId) : null;
 
         if (existingEntry) {
-          const updated = PlannerStore.update(existingEntry.id, {
+          const updatePayload: Partial<PlannerEntry> = {
             time_slot: slot.time_slot || existingEntry.time_slot,
             plan_main: slot.plan_main ?? existingEntry.plan_main,
             plan_rest: slot.plan_rest ?? existingEntry.plan_rest,
             subject: slot.subject ?? existingEntry.subject,
             ...(resolvedTaskId !== undefined ? { task_id: resolvedTaskId } : {}),
-          });
+            ...(slot.actual_main !== undefined ? { actual_main: slot.actual_main } : {}),
+            ...(slot.actual_rest !== undefined ? { actual_rest: slot.actual_rest } : {}),
+            ...(typeof slot.is_checked === "boolean" ? { is_checked: slot.is_checked } : {}),
+          };
+          const updated = PlannerStore.update(existingEntry.id, updatePayload);
           if (updated) plannerSlotsUpdated += 1;
         } else {
           const created = PlannerStore.create(dateStr, {
@@ -3958,6 +4227,9 @@ export async function applyExternalAiPatch(
             plan_main: slot.plan_main || "",
             plan_rest: slot.plan_rest || "",
             subject: slot.subject || "",
+            ...(slot.actual_main !== undefined ? { actual_main: slot.actual_main } : {}),
+            ...(slot.actual_rest !== undefined ? { actual_rest: slot.actual_rest } : {}),
+            ...(typeof slot.is_checked === "boolean" ? { is_checked: slot.is_checked } : {}),
           });
           if (resolvedTaskId !== undefined) {
             PlannerStore.update(created.id, { task_id: resolvedTaskId });

@@ -27,6 +27,7 @@ import {
   getDeletedItems,
 } from "./store";
 import { addDays, getGregorianToday, gregorianToJalali, jalaliToGregorian } from "./shamsi";
+import { TAHARAT_STATE_KEY, TaharatStore } from "./taharat";
 
 function createMockLocalStorage() {
   const store = new Map<string, string>();
@@ -565,3 +566,388 @@ test("focusflow_patch_v1 backward compatibility and #tag normalization in bulk_r
   assert.equal(updated?.priority, "high");
   assert.equal(updated?.scheduled_date, nextWeek);
 });
+
+test("PlannerStore.replaceDayEntries preserves link/timer metadata and sets custom_applied flag", () => {
+  const storage = resetStorage();
+  const futureDate = addDays(getGregorianToday(), 3);
+
+  const created = PlannerStore.replaceDayEntries(futureDate, [
+    {
+      time_slot: "07:00 - 08:30",
+      plan_main: "90",
+      plan_rest: "15",
+      subject: "زیست دهم",
+      task_id: "task-bio-1",
+      habit_id: "hab-1",
+      custom_threshold: 85,
+      elapsed_seconds: 1200,
+      order: 0,
+    },
+    {
+      time_slot: "09:00 - 10:00",
+      plan_main: "60",
+      plan_rest: "10",
+      subject: "فیزیک",
+      order: 1,
+    },
+  ]);
+
+  assert.equal(created.length, 2);
+  assert.equal(storage.getItem(`focusflow_custom_applied_${futureDate}`), "custom");
+  assert.equal(created[0].task_id, "task-bio-1");
+  assert.equal(created[0].habit_id, "hab-1");
+  assert.equal(created[0].custom_threshold, 85);
+  assert.equal(created[0].elapsed_seconds, 1200);
+  assert.equal(created[1].task_id, null);
+  assert.equal(created[1].habit_id, null);
+  assert.equal(created[1].custom_threshold, null);
+  assert.equal(created[1].elapsed_seconds, 0);
+
+  // Even when a future day is replaced cleanly, listing it must keep the rebuilt custom slots instead of preset fallback
+  const emptyDayAfterReplace = PlannerStore.replaceDayEntries(addDays(futureDate, 1), [
+    {
+      time_slot: "10:00 - 11:00",
+      plan_main: "",
+      plan_rest: "",
+      subject: "",
+    },
+  ]);
+  assert.equal(emptyDayAfterReplace.length, 1);
+  const listed = PlannerStore.listByDate(addDays(futureDate, 1));
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].id, emptyDayAfterReplace[0].id);
+});
+
+test("update_planner merge mode preserves existing actuals/rows, honors explicit actuals/checks, and scopes delete_entry_ids", async () => {
+  resetStorage();
+  const today = getGregorianToday();
+  const tomorrow = addDays(today, 1);
+
+  const morningSlot = PlannerStore.create(today, {
+    time_slot: "07:00 - 08:30",
+    plan_main: "90",
+    plan_rest: "15",
+    actual_main: "85",
+    actual_rest: "10",
+    is_checked: true,
+    subject: "مطالعه صبح",
+  });
+  const afternoonSlot = PlannerStore.create(today, {
+    time_slot: "14:00 - 15:30",
+    plan_main: "90",
+    plan_rest: "15",
+    actual_main: "40",
+    actual_rest: "5",
+    is_checked: false,
+    subject: "شیمی قدیمی",
+  });
+  const extraSlotToDelete = PlannerStore.create(today, {
+    time_slot: "18:00 - 19:00",
+    plan_main: "60",
+    plan_rest: "10",
+    subject: "پارت اضافه",
+  });
+  const otherDaySlot = PlannerStore.create(tomorrow, {
+    time_slot: "08:00 - 09:00",
+    plan_main: "60",
+    plan_rest: "10",
+    subject: "پارت فردا",
+  });
+
+  const parsed = parseExternalAiPatch(
+    JSON.stringify({
+      format: "focusflow_patch_v2",
+      summary: "ویرایش جزئی عصر امروز و حذف پارت اضافه",
+      create_tasks: [
+        { client_ref: "chem_new", title: "تست اسید و باز", priority: "high", scheduled_date: today },
+      ],
+      update_planner: [
+        {
+          date: today,
+          mode: "merge",
+          delete_entry_ids: [extraSlotToDelete.id, otherDaySlot.id],
+          slots: [
+            {
+              entryId: afternoonSlot.id,
+              time_slot: "14:00 - 15:30",
+              plan_main: "90",
+              plan_rest: "15",
+              subject: "شیمی اسید و باز",
+              task_id: "@ref:chem_new",
+            },
+            {
+              time_slot: "16:00 - 17:00",
+              plan_main: "50",
+              plan_rest: "10",
+              subject: "مرور فرمول‌ها",
+              actual_main: "50",
+              actual_rest: "10",
+              is_checked: true,
+            },
+          ],
+        },
+      ],
+    })
+  );
+
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.preview.plannerDays.length, 1);
+  assert.equal(parsed.preview.plannerDays[0].mode, "merge");
+  assert.equal(parsed.preview.plannerDays[0].deleteEntryInfos.length, 2);
+  assert.equal(parsed.preview.plannerDays[0].deleteEntryInfos[0].found, true);
+  assert.equal(parsed.preview.plannerDays[0].deleteEntryInfos[1].found, false);
+  assert.ok(parsed.warnings.some((w) => w.includes(otherDaySlot.id)));
+
+  assert.deepEqual(parsed.patch!.update_planner[0].delete_entry_ids, [extraSlotToDelete.id]);
+
+  const applied = await applyExternalAiPatch(parsed.patch!);
+  assert.equal(applied.warnings.length, 0);
+
+  // Calling applyExternalAiPatch directly with a foreign entryId also refuses to delete it and emits a warning
+  const directGuard = await applyExternalAiPatch({
+    format: "focusflow_patch_v2",
+    edit_tasks: [],
+    reschedule_overdue: [],
+    bulk_reschedule_by_tags: [],
+    update_planner: [{ date: today, mode: "merge", delete_entry_ids: [otherDaySlot.id], slots: [] }],
+    format_notes: [],
+    memory_updates: [],
+  });
+  assert.ok(directGuard.warnings.some((w) => w.includes(otherDaySlot.id)));
+  assert.equal(PlannerStore.listByDate(tomorrow).some((s) => s.id === otherDaySlot.id), true);
+
+  const todaySlotsAfter = PlannerStore.listByDate(today);
+  assert.equal(todaySlotsAfter.length, 3);
+
+  // Morning untouched slot remains intact
+  const keptMorning = todaySlotsAfter.find((s) => s.id === morningSlot.id);
+  assert.ok(keptMorning);
+  assert.equal(keptMorning!.subject, "مطالعه صبح");
+  assert.equal(keptMorning!.actual_main, "85");
+  assert.equal(keptMorning!.is_checked, true);
+
+  // Edited afternoon slot preserves its pre-existing actuals/check because patch omitted them, and resolves @ref
+  const updatedAfternoon = todaySlotsAfter.find((s) => s.id === afternoonSlot.id);
+  assert.ok(updatedAfternoon);
+  assert.equal(updatedAfternoon!.subject, "شیمی اسید و باز");
+  assert.equal(updatedAfternoon!.actual_main, "40");
+  assert.equal(updatedAfternoon!.actual_rest, "5");
+  assert.equal(updatedAfternoon!.is_checked, false);
+  assert.equal(updatedAfternoon!.task_id, applied.createdTaskRefMap?.chem_new);
+
+  // Deleted slot on today is gone, while otherDaySlot remains untouched
+  assert.equal(todaySlotsAfter.some((s) => s.id === extraSlotToDelete.id), false);
+  assert.equal(PlannerStore.listByDate(tomorrow).some((s) => s.id === otherDaySlot.id), true);
+
+  // Newly created slot honors explicit actual_* & is_checked
+  const createdEvening = todaySlotsAfter.find((s) => s.subject === "مرور فرمول‌ها");
+  assert.ok(createdEvening);
+  assert.equal(createdEvening!.actual_main, "50");
+  assert.equal(createdEvening!.actual_rest, "10");
+  assert.equal(createdEvening!.is_checked, true);
+
+  // Delete-only merge (slots: []) works cleanly
+  const deleteOnly = parseExternalAiPatch(
+    JSON.stringify({
+      format: "focusflow_patch_v2",
+      update_planner: [
+        {
+          date: today,
+          mode: "merge",
+          delete_entry_ids: [createdEvening!.id],
+          slots: [],
+        },
+      ],
+    })
+  );
+  assert.equal(deleteOnly.ok, true);
+  assert.equal(deleteOnly.preview.plannerDays[0].valid, true);
+  await applyExternalAiPatch(deleteOnly.patch!);
+  assert.equal(PlannerStore.listByDate(today).some((s) => s.id === createdEvening!.id), false);
+});
+
+test("update_planner replace_day replaces whole day cleanly, preserves order/task_id/@ref, and sets custom flag", async () => {
+  const storage = resetStorage();
+  const tomorrow = addDays(getGregorianToday(), 1);
+
+  const existingTask = TaskStore.create({
+    title: "تمرین فیزیک",
+    priority: "high",
+    scheduled_date: tomorrow,
+    status: "todo",
+    kanban_column: "todo",
+    elapsed_seconds: 0,
+    timer_started_at: null,
+    timeline_slot: null,
+    timeline_date: null,
+    intervals: [],
+    activity_id: null,
+  });
+
+  PlannerStore.create(tomorrow, {
+    time_slot: "08:00 - 09:00",
+    plan_main: "60",
+    plan_rest: "10",
+    actual_main: "55",
+    is_checked: true,
+    subject: "سطر قبلی فردا",
+  });
+
+  const parsed = parseExternalAiPatch(
+    JSON.stringify({
+      format: "focusflow_patch_v2",
+      create_tasks: [
+        { client_ref: "bio_day", title: "مرور ژنتیک", priority: "medium", scheduled_date: tomorrow },
+      ],
+      update_planner: [
+        {
+          date: tomorrow,
+          mode: "replace_day",
+          slots: [
+            {
+              time_slot: "07:00 - 08:30",
+              plan_main: "90",
+              plan_rest: "15",
+              subject: "فیزیک",
+              task_id: existingTask.id,
+            },
+            {
+              time_slot: "09:00 - 10:30",
+              plan_main: "90",
+              plan_rest: "15",
+              subject: "زیست",
+              task_id: "@ref:bio_day",
+              actual_main: "20",
+              is_checked: false,
+            },
+          ],
+        },
+      ],
+    })
+  );
+
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.preview.plannerDays[0].mode, "replace_day");
+  assert.equal(parsed.preview.plannerDays[0].hasExistingActualData, true);
+
+  const applied = await applyExternalAiPatch(parsed.patch!);
+  const slotsAfter = PlannerStore.listByDate(tomorrow);
+  assert.equal(slotsAfter.length, 2);
+  assert.equal(slotsAfter[0].subject, "فیزیک");
+  assert.equal(slotsAfter[0].task_id, existingTask.id);
+  assert.equal(slotsAfter[0].order, 0);
+  assert.equal(slotsAfter[1].subject, "زیست");
+  assert.equal(slotsAfter[1].task_id, applied.createdTaskRefMap?.bio_day);
+  assert.equal(slotsAfter[1].actual_main, "20");
+  assert.equal(slotsAfter[1].order, 1);
+  assert.equal(storage.getItem(`focusflow_custom_applied_${tomorrow}`), "custom");
+});
+
+test("buildExternalAiBriefing prints 7-day slot history, elapsed_min/running, Task.intervals, and read-only Taharat state", () => {
+  const storage = resetStorage();
+  const today = getGregorianToday();
+  const twoDaysAgo = addDays(today, -2);
+
+  // 7-day planner history (twoDaysAgo)
+  PlannerStore.replaceDayEntries(twoDaysAgo, [
+    {
+      time_slot: "07:00 - 08:00",
+      plan_main: "50",
+      plan_rest: "10",
+      actual_main: "45",
+      actual_rest: "15",
+      subject: "فیزیک",
+    },
+    {
+      time_slot: "08:00 - 09:00",
+      plan_main: "",
+      plan_rest: "",
+      actual_main: "",
+      actual_rest: "",
+      subject: "",
+    },
+  ]);
+
+  // Today running & stopped slots
+  const todaySlot = PlannerStore.create(today, {
+    time_slot: "10:00 - 11:30",
+    plan_main: "90",
+    plan_rest: "15",
+    subject: "ریاضی",
+  });
+  PlannerStore.update(todaySlot.id, {
+    elapsed_seconds: 1500, // 25m
+    timer_started_at: Date.now() - 60_000,
+  });
+
+  // Intervals on completed and open tasks
+  const ivStart = new Date(2026, 2, 10, 14, 30, 0).getTime();
+  const ivEnd = new Date(2026, 2, 10, 15, 10, 0).getTime();
+  const doneTask = TaskStore.create({
+    title: "تست تمام‌شده شیمی",
+    priority: "high",
+    scheduled_date: twoDaysAgo,
+    status: "done",
+    kanban_column: "done",
+    elapsed_seconds: 2400,
+    timer_started_at: null,
+    timeline_slot: null,
+    timeline_date: null,
+    intervals: [{ id: "iv-1", started_at: ivStart, ended_at: ivEnd, elapsed_seconds: 2400, status_at_end: "done" }],
+    activity_id: null,
+  });
+  TaskStore.update(doneTask.id, { completed_at: ivEnd });
+
+  TaskStore.create({
+    title: "تسک باز دارای بازه",
+    priority: "medium",
+    scheduled_date: today,
+    status: "in_progress",
+    kanban_column: "in_progress",
+    elapsed_seconds: 1800,
+    timer_started_at: null,
+    timeline_slot: null,
+    timeline_date: null,
+    intervals: [{ id: "iv-2", started_at: ivStart, ended_at: ivEnd, elapsed_seconds: 1800, status_at_end: "in_progress" }],
+    activity_id: null,
+  });
+
+  // Read-only Taharat state with recent transition
+  const t1 = Date.now() - 3 * 3600 * 1000;
+  const t2 = Date.now() - 90 * 60 * 1000;
+  storage.setItem(
+    TAHARAT_STATE_KEY,
+    JSON.stringify({
+      currentStatus: "pak",
+      currentStartedAt: t2,
+      history: [{ id: "tah-1", status: "janabat", startedAt: t1, endedAt: t2 }],
+      updatedAt: t2,
+    })
+  );
+  assert.equal(TaharatStore.getState().currentStatus, "pak");
+
+  const briefing = buildExternalAiBriefing();
+
+  // Section A rules
+  assert.ok(briefing.includes('"mode": "merge" | "replace_day"'));
+  assert.ok(briefing.includes("actual_main"));
+  assert.ok(briefing.includes("پرهیز کن و عنوان را ساده بنویس"));
+
+  // Section B 7-day hourly history (excludes today's slot from 7-day history)
+  assert.ok(briefing.includes("تاریخچه ساعتی ۷ روز اخیر پلنر (تا دیروز):"));
+  assert.ok(briefing.includes("07:00-08:00 [برنامه 50د | واقعی 45د | استراحت 15د]"));
+  assert.ok(!briefing.includes("08:00-09:00 ["));
+
+  // Task intervals in both done & open task lists
+  assert.ok(briefing.includes("تست تمام‌شده شیمی: 40د"));
+  assert.ok(briefing.includes("[14:30-15:10]"));
+  assert.ok(briefing.includes("intervals=14:30-15:10"));
+
+  // Read-only Taharat summary in Section B
+  assert.ok(briefing.includes("وضعیت طهارت (فقط خواندنی — بدون امکان تغییر در پچ): pak (پاک)"));
+  assert.ok(briefing.includes("۵ رویداد اخیر: janabat"));
+
+  // Section C elapsed_min and running flags
+  assert.ok(briefing.includes("elapsed_min=25 | running=true"));
+});
+

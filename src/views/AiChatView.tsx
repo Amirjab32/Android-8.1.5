@@ -2195,109 +2195,222 @@ export default function AiChatView() {
                 </label>
 
                 <div className="space-y-3">
-                  {parsedResult.preview.plannerDays.map((dayEntry, dIdx) => (
-                    <div
-                      key={`${dayEntry.item.date}-${dIdx}`}
-                      className="rounded-xl border overflow-hidden"
-                      style={{ backgroundColor: surfaceBg, borderColor: cardBorder }}
-                    >
+                  {parsedResult.preview.plannerDays.map((dayEntry, dIdx) => {
+                    const isReplaceDay = dayEntry.mode === "replace_day";
+                    const hasExplicitActualOrCheck = dayEntry.item.slots.some(
+                      (sl) =>
+                        sl.actual_main !== undefined ||
+                        sl.actual_rest !== undefined ||
+                        typeof sl.is_checked === "boolean"
+                    );
+                    return (
                       <div
-                        className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
-                        style={{ borderColor: cardBorder, backgroundColor: subSurfaceBg }}
+                        key={`${dayEntry.item.date}-${dIdx}`}
+                        className="rounded-xl border overflow-hidden"
+                        style={{ backgroundColor: surfaceBg, borderColor: cardBorder }}
                       >
-                        <span className="font-bold font-mono tabular-nums" style={{ color: fg }}>
-                          {dayEntry.shamsiDate} ({dayEntry.item.date})
-                        </span>
-                        <span className="text-[11px] tabular-nums" style={{ color: fgMuted }}>
-                          {toPersianDigits(dayEntry.validSlotCount)} پارت زمانی
-                          {dayEntry.existingSlotIds.length > 0
-                            ? ` (${toPersianDigits(dayEntry.existingSlotIds.length)} سطر موجود)`
-                            : ""}
-                        </span>
-                      </div>
-
-                      {!dayEntry.valid && dayEntry.warning ? (
-                        <div className="p-3 text-xs text-rose-400">{dayEntry.warning}</div>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-right border-collapse text-xs">
-                            <thead>
-                              <tr
-                                className="border-b text-[11px] font-semibold"
-                                style={{ borderColor: cardBorder, color: fgMuted }}
-                              >
-                                <th className="py-2 px-2.5 w-28">بازه زمانی</th>
-                                <th className="py-2 px-2.5 w-24">برنامه · اصلی</th>
-                                <th className="py-2 px-2.5 w-24">برنامه · استراحت</th>
-                                <th className="py-2 px-2.5">موضوع و فعالیت</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {dayEntry.item.slots.map((slot, sIdx) => {
-                                const refRes = dayEntry.slotRefResolutions?.[sIdx];
-                                return (
-                                  <tr
-                                    key={`${slot.entryId || sIdx}`}
-                                    className="border-b last:border-b-0"
-                                    style={{ borderColor: cardBorder }}
-                                  >
-                                    <td
-                                      dir="ltr"
-                                      className="py-2 px-2.5 font-mono tabular-nums text-[11px] text-right"
-                                      style={{ color: fg }}
-                                    >
-                                      {slot.time_slot}
-                                    </td>
-                                    <td
-                                      className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
-                                      style={{ color: fg }}
-                                    >
-                                      {slot.plan_main ? `${toPersianDigits(slot.plan_main)} د` : "—"}
-                                    </td>
-                                    <td
-                                      className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
-                                      style={{ color: fgMuted }}
-                                    >
-                                      {slot.plan_rest ? `${toPersianDigits(slot.plan_rest)} د` : "—"}
-                                    </td>
-                                    <td className="py-2 px-2.5 space-y-1" style={{ color: fg }}>
-                                      <div>{slot.subject || "—"}</div>
-                                      {refRes && (
-                                        <div
-                                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${
-                                            refRes.found
-                                              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
-                                              : "border-amber-500/35 bg-amber-500/10 text-amber-400"
-                                          }`}
-                                        >
-                                          <Link2 className="h-2.5 w-2.5 shrink-0" />
-                                          <span className="font-mono">@ref:{refRes.ref}</span>
-                                          {refRes.found && refRes.resolvedTitle ? (
-                                            <span>← {refRes.resolvedTitle}</span>
-                                          ) : (
-                                            <span>(تسک مرجع یافت نشد)</span>
-                                          )}
-                                        </div>
-                                      )}
-                                      {!refRes && slot.task_id && (
-                                        <div
-                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono"
-                                          style={{ borderColor: cardBorder, color: fgMuted }}
-                                        >
-                                          <Link2 className="h-2.5 w-2.5 text-indigo-400" />
-                                          <span>{slot.task_id}</span>
-                                        </div>
-                                      )}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
+                        <div
+                          className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
+                          style={{ borderColor: cardBorder, backgroundColor: subSurfaceBg }}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold font-mono tabular-nums" style={{ color: fg }}>
+                              {dayEntry.shamsiDate} ({dayEntry.item.date})
+                            </span>
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                isReplaceDay
+                                  ? "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                                  : "border-indigo-500/35 bg-indigo-500/10 text-indigo-400"
+                              }`}
+                            >
+                              {isReplaceDay
+                                ? "جایگزینی کامل روز"
+                                : "ویرایش جزئی (حفظ بقیه سطرها)"}
+                            </span>
+                            {!isReplaceDay && dayEntry.deleteEntryInfos.length > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-rose-500/35 bg-rose-500/10 text-rose-400 text-[10px] font-semibold tabular-nums">
+                                <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                                <span>
+                                  {toPersianDigits(dayEntry.deleteEntryInfos.length)} سطر حذفی
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] tabular-nums" style={{ color: fgMuted }}>
+                            {toPersianDigits(dayEntry.validSlotCount)} پارت زمانی
+                            {dayEntry.existingSlotIds.length > 0
+                              ? ` (${toPersianDigits(dayEntry.existingSlotIds.length)} سطر موجود)`
+                              : ""}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  ))}
+
+                        {!dayEntry.valid && dayEntry.warning ? (
+                          <div className="p-3 text-xs text-rose-400">{dayEntry.warning}</div>
+                        ) : (
+                          <div>
+                            {isReplaceDay && dayEntry.hasExistingActualData && (
+                              <div className="px-3 py-2 border-b border-amber-500/30 bg-amber-500/10 text-amber-300 text-[11px] flex items-center gap-2">
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                                <span>
+                                  این روز از قبل زمان واقعی یا تیک ثبت‌شده دارد؛ با جایگزینی کامل روز، سطرهای قبلی این تاریخ جایگزین می‌شوند.
+                                </span>
+                              </div>
+                            )}
+
+                            {!isReplaceDay && dayEntry.deleteEntryInfos.length > 0 && (
+                              <div className="px-3 py-2 border-b border-rose-500/30 bg-rose-500/10 text-rose-300 text-[11px] space-y-1">
+                                <div className="flex items-center gap-1.5 font-semibold text-rose-400">
+                                  <Trash2 className="h-3 w-3 shrink-0" />
+                                  <span>
+                                    سطرهای حذفی در این روز ({toPersianDigits(dayEntry.deleteEntryInfos.length)} مورد):
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {dayEntry.deleteEntryInfos.map((del) => (
+                                    <span
+                                      key={del.id}
+                                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-rose-500/35 bg-rose-500/10 text-rose-300 text-[10px]"
+                                    >
+                                      {del.found ? (
+                                        <>
+                                          <span dir="ltr" className="font-mono tabular-nums">
+                                            {del.time_slot || "—"}
+                                          </span>
+                                          <span>{del.subject || "بدون عنوان"}</span>
+                                        </>
+                                      ) : (
+                                        <span className="font-mono">
+                                          {del.id} (یافت نشد)
+                                        </span>
+                                      )}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {dayEntry.item.slots.length > 0 && (
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-right border-collapse text-xs">
+                                  <thead>
+                                    <tr
+                                      className="border-b text-[11px] font-semibold"
+                                      style={{ borderColor: cardBorder, color: fgMuted }}
+                                    >
+                                      <th className="py-2 px-2.5 w-28">بازه زمانی</th>
+                                      <th className="py-2 px-2.5 w-24">برنامه · اصلی</th>
+                                      <th className="py-2 px-2.5 w-24">برنامه · استراحت</th>
+                                      {hasExplicitActualOrCheck && (
+                                        <th className="py-2 px-2.5 w-36">واقعی / تیک (پچ)</th>
+                                      )}
+                                      <th className="py-2 px-2.5">موضوع و فعالیت</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {dayEntry.item.slots.map((slot, sIdx) => {
+                                      const refRes = dayEntry.slotRefResolutions?.[sIdx];
+                                      const slotHasExplicitActualOrCheck =
+                                        slot.actual_main !== undefined ||
+                                        slot.actual_rest !== undefined ||
+                                        typeof slot.is_checked === "boolean";
+                                      return (
+                                        <tr
+                                          key={`${slot.entryId || sIdx}`}
+                                          className="border-b last:border-b-0"
+                                          style={{ borderColor: cardBorder }}
+                                        >
+                                          <td
+                                            dir="ltr"
+                                            className="py-2 px-2.5 font-mono tabular-nums text-[11px] text-right"
+                                            style={{ color: fg }}
+                                          >
+                                            {slot.time_slot}
+                                          </td>
+                                          <td
+                                            className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
+                                            style={{ color: fg }}
+                                          >
+                                            {slot.plan_main ? `${toPersianDigits(slot.plan_main)} د` : "—"}
+                                          </td>
+                                          <td
+                                            className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
+                                            style={{ color: fgMuted }}
+                                          >
+                                            {slot.plan_rest ? `${toPersianDigits(slot.plan_rest)} د` : "—"}
+                                          </td>
+                                          {hasExplicitActualOrCheck && (
+                                            <td className="py-2 px-2.5 text-[11px]">
+                                              {slotHasExplicitActualOrCheck ? (
+                                                <div className="flex flex-wrap items-center gap-1">
+                                                  {slot.actual_main !== undefined && (
+                                                    <span className="px-1.5 py-0.5 rounded border border-indigo-500/35 bg-indigo-500/10 text-indigo-400 font-mono tabular-nums text-[10px]">
+                                                      اصلی: {slot.actual_main ? `${toPersianDigits(slot.actual_main)}د` : "خالی"}
+                                                    </span>
+                                                  )}
+                                                  {slot.actual_rest !== undefined && (
+                                                    <span className="px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-400 font-mono tabular-nums text-[10px]">
+                                                      استراحت: {slot.actual_rest ? `${toPersianDigits(slot.actual_rest)}د` : "خالی"}
+                                                    </span>
+                                                  )}
+                                                  {typeof slot.is_checked === "boolean" && (
+                                                    <span
+                                                      className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                                        slot.is_checked
+                                                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
+                                                          : "border-rose-500/35 bg-rose-500/10 text-rose-400"
+                                                      }`}
+                                                    >
+                                                      {slot.is_checked ? "تیک ✓" : "برداشتن تیک"}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ) : (
+                                                <span style={{ color: fgMuted }}>—</span>
+                                              )}
+                                            </td>
+                                          )}
+                                          <td className="py-2 px-2.5 space-y-1" style={{ color: fg }}>
+                                            <div>{slot.subject || "—"}</div>
+                                            {refRes && (
+                                              <div
+                                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${
+                                                  refRes.found
+                                                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
+                                                    : "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                                                }`}
+                                              >
+                                                <Link2 className="h-2.5 w-2.5 shrink-0" />
+                                                <span className="font-mono">@ref:{refRes.ref}</span>
+                                                {refRes.found && refRes.resolvedTitle ? (
+                                                  <span>← {refRes.resolvedTitle}</span>
+                                                ) : (
+                                                  <span>(تسک مرجع یافت نشد)</span>
+                                                )}
+                                              </div>
+                                            )}
+                                            {!refRes && slot.task_id && (
+                                              <div
+                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono"
+                                                style={{ borderColor: cardBorder, color: fgMuted }}
+                                              >
+                                                <Link2 className="h-2.5 w-2.5 text-indigo-400" />
+                                                <span>{slot.task_id}</span>
+                                              </div>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

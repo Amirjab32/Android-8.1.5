@@ -1405,8 +1405,8 @@ export const PlannerStore = {
       order: dayEntries.length,
       updated_at: now,
     };
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(`focusflow_custom_applied_${date}`, "custom");
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(`focusflow_custom_applied_${date}`, "custom");
     }
     dayEntries.push(entry);
     dayEntries.forEach((e, idx) => {
@@ -1465,8 +1465,8 @@ export const PlannerStore = {
       }
     });
 
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(`focusflow_custom_applied_${date}`, "custom");
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(`focusflow_custom_applied_${date}`, "custom");
     }
 
     const updatedList = [...otherEntries, ...dayEntries];
@@ -1498,8 +1498,8 @@ export const PlannerStore = {
       }
     });
     
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(`focusflow_custom_applied_${date}`, "custom");
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(`focusflow_custom_applied_${date}`, "custom");
     }
     // ادغام مجدد با لیست اصلی
     const remainingList = list.filter((e) => e.date !== date);
@@ -1511,8 +1511,8 @@ export const PlannerStore = {
     const idx = list.findIndex((e) => e.id === id);
     if (idx === -1) return null;
     list[idx] = { ...list[idx], ...data, updated_at: Date.now() };
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(`focusflow_custom_applied_${list[idx].date}`, "custom");
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(`focusflow_custom_applied_${list[idx].date}`, "custom");
     }
     setStore(PLANNER_KEY, list);
     return list[idx];
@@ -1523,8 +1523,8 @@ export const PlannerStore = {
     const target = list.find((e) => e.id === id);
     if (!target) return;
     recordDeletedItem(PLANNER_KEY, id, now);
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(`focusflow_custom_applied_${target.date}`, "custom");
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(`focusflow_custom_applied_${target.date}`, "custom");
     }
     const otherEntries = list.filter((e) => e.date !== target.date);
     const dayEntries = list
@@ -1563,10 +1563,17 @@ export const PlannerStore = {
       subject: slot.subject || "",
       created_date: getToday(),
       order: slot.order !== undefined ? slot.order : index,
+      task_id: slot.task_id ?? null,
+      habit_id: slot.habit_id ?? null,
+      custom_threshold: slot.custom_threshold ?? null,
+      elapsed_seconds: typeof slot.elapsed_seconds === "number" ? slot.elapsed_seconds : 0,
       updated_at: now,
     }));
     
     const updatedList = [...filteredList, ...newEntries];
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(`focusflow_custom_applied_${date}`, "custom");
+    }
     setStore(PLANNER_KEY, updatedList);
     return newEntries;
   },
