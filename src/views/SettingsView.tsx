@@ -29,6 +29,8 @@ import {
   APP_SETTINGS_EVENT,
   AppSettings,
   AppSettingsService,
+  DEFAULT_PLANNER_EXTRA_COLUMN_LABEL,
+  DEFAULT_PLANNER_EXTRA_COLUMN_MEANING,
 } from "@/lib/appSettings";
 import {
   DELETED_ITEMS_KEY,
@@ -82,6 +84,12 @@ const CATEGORIES: CategoryDef[] = [
       "حالت اطمینان",
       "حذف امن",
       "بازنشانی",
+      "پلنر",
+      "ستون سوم",
+      "برچسب",
+      "مغازه",
+      "کار روزمره",
+      "هوش مصنوعی",
     ],
   },
   {
@@ -341,6 +349,15 @@ export default function SettingsView({ onNavigateView, onOpenBackup }: Props) {
   const [appSettings, setAppSettings] = useState<AppSettings>(() =>
     AppSettingsService.get()
   );
+  const [extraLabelDraft, setExtraLabelDraft] = useState<string>(
+    () => AppSettingsService.get().plannerExtraColumnLabel
+  );
+  const [extraMeaningDraft, setExtraMeaningDraft] = useState<string>(
+    () => AppSettingsService.get().plannerExtraColumnMeaning
+  );
+  const editingExtraLabelRef = useRef(false);
+  const editingExtraMeaningRef = useRef(false);
+
   const [safeMode, setSafeMode] = useState<boolean>(() => {
     return localStorage.getItem("focusflow_safe_mode") !== "false";
   });
@@ -394,7 +411,16 @@ export default function SettingsView({ onNavigateView, onOpenBackup }: Props) {
   }, [appSettings.menuOrder]);
 
   useEffect(() => {
-    const syncAppSettings = () => setAppSettings(AppSettingsService.get());
+    const syncAppSettings = () => {
+      const next = AppSettingsService.get();
+      setAppSettings(next);
+      if (!editingExtraLabelRef.current) {
+        setExtraLabelDraft(next.plannerExtraColumnLabel);
+      }
+      if (!editingExtraMeaningRef.current) {
+        setExtraMeaningDraft(next.plannerExtraColumnMeaning);
+      }
+    };
     const syncSafeMode = () =>
       setSafeMode(localStorage.getItem("focusflow_safe_mode") !== "false");
     const syncMotivation = () => {
@@ -660,7 +686,10 @@ export default function SettingsView({ onNavigateView, onOpenBackup }: Props) {
   };
 
   const handleResetSettings = () => {
-    setAppSettings(AppSettingsService.reset());
+    const reset = AppSettingsService.reset();
+    setAppSettings(reset);
+    setExtraLabelDraft(reset.plannerExtraColumnLabel);
+    setExtraMeaningDraft(reset.plannerExtraColumnMeaning);
     setConfirmReset(false);
     setResetDoneMsg(true);
     setTimeout(() => setResetDoneMsg(false), 3500);
@@ -850,6 +879,111 @@ export default function SettingsView({ onNavigateView, onOpenBackup }: Props) {
                     onChange={handleToggleSafeMode}
                     label="حالت اطمینان (تایید پیش از حذف)"
                     description="درخواست تایید پیش از حذف تسک‌ها، عادت‌ها و یادداشت‌ها"
+                  />
+                </div>
+              </section>
+
+              <section
+                className="rounded-lg border p-4 sm:p-5 space-y-4"
+                style={{
+                  backgroundColor: groupSurface,
+                  borderColor: windowBorder,
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold" style={{ color: fg }}>
+                      ستون تخصصی سوم پلنر
+                    </h3>
+                    <p className="text-xs mt-1 leading-relaxed" style={{ color: fgMuted }}>
+                      برای فعالیت‌های روزمره‌ای مانند کار یا مغازه که نه مطالعه/تمرین اصلی و نه استراحت هستند. تغییر این مقادیر فوراً در جدول پلنر و بریفینگ AI اعمال می‌شود.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+                  <label
+                    htmlFor="settings-planner-extra-label"
+                    className="text-[13px] sm:w-44 shrink-0"
+                    style={{ color: fg }}
+                  >
+                    عنوان نمایشی ستون:
+                  </label>
+                  <input
+                    id="settings-planner-extra-label"
+                    type="text"
+                    value={extraLabelDraft}
+                    onFocus={() => {
+                      editingExtraLabelRef.current = true;
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setExtraLabelDraft(val);
+                      if (val.trim()) {
+                        setAppSettings(
+                          AppSettingsService.update({ plannerExtraColumnLabel: val })
+                        );
+                      }
+                    }}
+                    onBlur={() => {
+                      editingExtraLabelRef.current = false;
+                      const finalLabel =
+                        extraLabelDraft.trim() || DEFAULT_PLANNER_EXTRA_COLUMN_LABEL;
+                      setExtraLabelDraft(finalLabel);
+                      setAppSettings(
+                        AppSettingsService.update({ plannerExtraColumnLabel: finalLabel })
+                      );
+                    }}
+                    placeholder={DEFAULT_PLANNER_EXTRA_COLUMN_LABEL}
+                    className="w-full sm:w-64 rounded-md px-3 py-1.5 text-[13px] border outline-none focus:ring-2 focus:ring-sky-500/60"
+                    style={{
+                      backgroundColor: controlSurface,
+                      borderColor: windowBorder,
+                      color: fg,
+                    }}
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-4">
+                  <label
+                    htmlFor="settings-planner-extra-meaning"
+                    className="text-[13px] sm:w-44 shrink-0 sm:pt-1.5"
+                    style={{ color: fg }}
+                  >
+                    توضیح مفهوم برای هوش مصنوعی:
+                  </label>
+                  <textarea
+                    id="settings-planner-extra-meaning"
+                    rows={2}
+                    value={extraMeaningDraft}
+                    onFocus={() => {
+                      editingExtraMeaningRef.current = true;
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setExtraMeaningDraft(val);
+                      if (val.trim()) {
+                        setAppSettings(
+                          AppSettingsService.update({ plannerExtraColumnMeaning: val })
+                        );
+                      }
+                    }}
+                    onBlur={() => {
+                      editingExtraMeaningRef.current = false;
+                      const finalMeaning =
+                        extraMeaningDraft.trim() || DEFAULT_PLANNER_EXTRA_COLUMN_MEANING;
+                      setExtraMeaningDraft(finalMeaning);
+                      setAppSettings(
+                        AppSettingsService.update({ plannerExtraColumnMeaning: finalMeaning })
+                      );
+                    }}
+                    placeholder={DEFAULT_PLANNER_EXTRA_COLUMN_MEANING}
+                    className="flex-1 rounded-md px-3 py-1.5 text-[13px] border outline-none focus:ring-2 focus:ring-sky-500/60 leading-relaxed resize-y"
+                    style={{
+                      backgroundColor: controlSurface,
+                      borderColor: windowBorder,
+                      color: fg,
+                    }}
                   />
                 </div>
               </section>

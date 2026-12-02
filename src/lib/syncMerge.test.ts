@@ -443,3 +443,127 @@ test("Scenario 6: _deleted_items_cleared_at discards older tombstones across dev
   assert.equal(exportedAfterImport[DELETED_ITEMS_KEY].focusflow_tasks[0].id, "fresh-tombstone");
 });
 
+test("Scenario 7: Cross-device sync preserves plan_extra, actual_extra, focusflow_app_settings, and treats untouched tpl_* extra rows as empty", () => {
+  const now = Date.UTC(2026, 10, 10, 12, 0, 0);
+
+  const localData = {
+    focusflow_planner: [
+      {
+        id: "tpl_2026-11-10_0",
+        date: "2026-11-10",
+        time_slot: "08:00 - 12:00",
+        is_checked: false,
+        plan_main: "",
+        plan_extra: "",
+        plan_rest: "",
+        actual_main: "",
+        actual_extra: "",
+        actual_rest: "",
+        subject: "",
+        created_date: "2026-11-10",
+        order: 0,
+      },
+    ],
+  };
+  assert.equal(isEffectivelyEmptyForSync(localData), true);
+
+  const deviceA = {
+    focusflow_planner: [
+      {
+        id: "pl-shop-1",
+        date: "2026-11-10",
+        time_slot: "09:00 - 16:00",
+        is_checked: false,
+        plan_main: "",
+        plan_extra: "420",
+        plan_rest: "0",
+        actual_main: "",
+        actual_extra: "400",
+        actual_rest: "20",
+        subject: "مغازه",
+        created_date: "2026-11-10",
+        order: 0,
+        updated_at: now - 5_000,
+      },
+    ],
+    focusflow_planner_presets: [
+      {
+        id: "preset-shop",
+        name: "روز کاری",
+        created_at: now - 10_000,
+        updated_at: now - 10_000,
+        slots: [
+          {
+            time_slot: "09:00 - 16:00",
+            is_checked: false,
+            plan_main: "",
+            plan_extra: "420",
+            plan_rest: "0",
+            actual_main: "",
+            actual_extra: "",
+            actual_rest: "",
+            subject: "مغازه",
+            order: 0,
+          },
+        ],
+      },
+    ],
+    focusflow_app_settings: {
+      plannerExtraColumnLabel: "کار / مغازه",
+      plannerExtraColumnMeaning: "ساعات کار در مغازه",
+    },
+    _module_mtimes: {
+      focusflow_app_settings: now - 5_000,
+    },
+    _last_modified: now - 5_000,
+  };
+
+  const deviceB = {
+    focusflow_planner: [
+      {
+        id: "pl-study-2",
+        date: "2026-11-10",
+        time_slot: "17:00 - 19:00",
+        is_checked: true,
+        plan_main: "100",
+        plan_extra: "",
+        plan_rest: "20",
+        actual_main: "95",
+        actual_extra: "",
+        actual_rest: "25",
+        subject: "زیست",
+        created_date: "2026-11-10",
+        order: 1,
+        updated_at: now - 1_000,
+      },
+    ],
+    focusflow_app_settings: {
+      plannerExtraColumnLabel: "کارگاه / پروژه",
+      plannerExtraColumnMeaning: "ساعات کارگاه و امور روزانه خارج از مطالعه",
+    },
+    _module_mtimes: {
+      focusflow_app_settings: now - 1_000,
+    },
+    _last_modified: now - 1_000,
+  };
+
+  const merged = buildMergedDatabase(deviceA, deviceB, now);
+  const shopRow = merged.focusflow_planner.find((r: any) => r.id === "pl-shop-1");
+  const studyRow = merged.focusflow_planner.find((r: any) => r.id === "pl-study-2");
+  assert.ok(shopRow);
+  assert.equal(shopRow.plan_extra, "420");
+  assert.equal(shopRow.actual_extra, "400");
+  assert.ok(studyRow);
+  assert.equal(studyRow.actual_main, "95");
+
+  const mergedPreset = merged.focusflow_planner_presets.find((p: any) => p.id === "preset-shop");
+  assert.equal(mergedPreset?.slots[0]?.plan_extra, "420");
+
+  assert.equal(merged.focusflow_app_settings.plannerExtraColumnLabel, "کارگاه / پروژه");
+  assert.equal(
+    merged.focusflow_app_settings.plannerExtraColumnMeaning,
+    "ساعات کارگاه و امور روزانه خارج از مطالعه"
+  );
+});
+
+

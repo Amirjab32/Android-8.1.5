@@ -2,6 +2,8 @@ import { PlannerStore, PlannerEntry, TaskStore, HabitStore } from "./store";
 import { flushActiveSubtaskOnTaskTransition } from "./subtaskTiming";
 import { addDays } from "./shamsi";
 
+export type PlannerTimerLane = "main" | "extra";
+
 export interface ActivePlannerTimer {
   entryId: string;
   date: string;
@@ -11,7 +13,8 @@ export interface ActivePlannerTimer {
   taskTitle?: string;
   habitId?: string | null;
   habitName?: string;
-  targetDurationMinutes: number; // ملاک زمان هدف: برنامه اصلی (اصلی ب)
+  targetDurationMinutes: number; // ملاک زمان هدف: برنامه اصلی یا ستون سوم (در نبود اصلی)
+  targetLane?: PlannerTimerLane;
   threshold: number;
   startedAt: number; // ms timestamp
   accumulatedSeconds: number;
@@ -335,6 +338,14 @@ function stopLinkedTaskTimerSafe(
   }
 }
 
+export function resolvePlannerTimerLane(
+  entry: Pick<PlannerEntry, "plan_main" | "plan_extra">
+): PlannerTimerLane {
+  const hasPlanMain = parseMinutesValue(entry.plan_main) > 0;
+  const hasPlanExtra = parseMinutesValue(entry.plan_extra) > 0;
+  return !hasPlanMain && hasPlanExtra ? "extra" : "main";
+}
+
 export const PlannerTimerService = {
   getActiveTimer(): ActivePlannerTimer | null {
     if (typeof window === "undefined" || !window.localStorage) return null;
@@ -376,9 +387,12 @@ export const PlannerTimerService = {
       if (habit) habitName = habit.name;
     }
 
+    const targetLane = resolvePlannerTimerLane(entry);
+    const currentLaneActual =
+      targetLane === "extra" ? entry.actual_extra : entry.actual_main;
     const initialAccumulated = (entry.elapsed_seconds && entry.elapsed_seconds > 0)
       ? entry.elapsed_seconds
-      : (entry.actual_main ? parseMinutesValue(entry.actual_main) * 60 : 0);
+      : (currentLaneActual ? parseMinutesValue(currentLaneActual) * 60 : 0);
 
     const timerState: ActivePlannerTimer = {
       entryId: entry.id,
@@ -390,6 +404,7 @@ export const PlannerTimerService = {
       habitId: entry.habit_id,
       habitName,
       targetDurationMinutes: targetDurationMinutes > 0 ? targetDurationMinutes : 60,
+      targetLane,
       threshold,
       startedAt: Date.now(),
       accumulatedSeconds: initialAccumulated,
@@ -509,24 +524,49 @@ export const PlannerTimerService = {
     let updatedEntry: PlannerEntry | null = null;
 
     if (entry) {
-      const currentActual = parseMinutesValue(entry.actual_main);
+      const lane: PlannerTimerLane = active.targetLane ?? resolvePlannerTimerLane(entry);
+      const useExtra = lane === "extra";
+      const currentActual = parseMinutesValue(
+        useExtra ? entry.actual_extra : entry.actual_main
+      );
       const finalActualMinutes = Math.max(currentActual, elapsedMinutes);
 
       // موازنه استراحت (و) برای برابری دقیق مجموع زمان واقعی با زمان برنامه‌ریزی‌شده یا طول بازه
       const pm = parseMinutesValue(entry.plan_main);
+      const pe = parseMinutesValue(entry.plan_extra);
       const pr = parseMinutesValue(entry.plan_rest, true);
-      const plannedSum = pm + pr;
+      const plannedSum = pm + pe + pr;
       const slotDur = parseTimeSlotDuration(entry.time_slot);
       const targetSpan = plannedSum > 0 ? plannedSum : slotDur;
+      const otherWorkedMinutes = useExtra
+        ? parseMinutesValue(entry.actual_main)
+        : parseMinutesValue(entry.actual_extra);
 
       let newActualRest = entry.actual_rest;
       if (targetSpan > 0) {
-        const balancedRest = Math.max(0, targetSpan - finalActualMinutes);
+        const balancedRest = Math.max(
+          0,
+          targetSpan - finalActualMinutes - otherWorkedMinutes
+        );
         newActualRest = balancedRest > 0 ? balancedRest.toString() : "0";
       }
 
+      const actualPatch: Partial<PlannerEntry> = useExtra
+        ? {
+            actual_extra:
+              finalActualMinutes > 0
+                ? finalActualMinutes.toString()
+                : entry.actual_extra,
+          }
+        : {
+            actual_main:
+              finalActualMinutes > 0
+                ? finalActualMinutes.toString()
+                : entry.actual_main,
+          };
+
       updatedEntry = PlannerStore.update(active.entryId, {
-        actual_main: finalActualMinutes > 0 ? finalActualMinutes.toString() : entry.actual_main,
+        ...actualPatch,
         actual_rest: newActualRest,
         elapsed_seconds: totalSeconds,
         timer_started_at: null,
@@ -601,15 +641,18 @@ export function computeMissedRestPatch(
     return null;
   }
 
-  // ۵. اگر کاربر از قبل actual_main یا actual_rest را پر کرده (حتی "0")، دستکاری نکن
+  // ۵. اگر کاربر از قبل actual_main، actual_extra یا actual_rest را پر کرده (حتی "0")، دستکاری نکن
   const hasActualMain = (entry.actual_main ?? "").trim().length > 0;
+  const hasActualExtra = (entry.actual_extra ?? "").trim().length > 0;
   const hasActualRest = (entry.actual_rest ?? "").trim().length > 0;
-  if (hasActualMain || hasActualRest) {
+  if (hasActualMain || hasActualExtra || hasActualRest) {
     return null;
   }
 
   const plannedSum =
-    parseMinutesValue(entry.plan_main) + parseMinutesValue(entry.plan_rest, true);
+    parseMinutesValue(entry.plan_main) +
+    parseMinutesValue(entry.plan_extra) +
+    parseMinutesValue(entry.plan_rest, true);
   const targetRest = plannedSum > 0 ? plannedSum : bounds.durationMin;
   if (targetRest <= 0) {
     return null;

@@ -74,6 +74,7 @@ import {
   parseExternalAiPatchFromObject,
   saveAiMemory,
 } from "@/lib/geminiAssistant";
+import { APP_SETTINGS_EVENT, AppSettingsService } from "@/lib/appSettings";
 
 const PRIORITY_META: Record<
   Task["priority"],
@@ -453,6 +454,9 @@ export default function AiChatView() {
   const [showBriefingPreview, setShowBriefingPreview] = useState(false);
   const [briefingCopied, setBriefingCopied] = useState(false);
   const [briefingTick, setBriefingTick] = useState(0);
+  const [extraColLabel, setExtraColLabel] = useState<string>(
+    () => AppSettingsService.get().plannerExtraColumnLabel
+  );
 
   // --- Section 1B: Monthly archive state ---
   const [selectedArchiveKey, setSelectedArchiveKey] = useState<string>("");
@@ -524,6 +528,7 @@ export default function AiChatView() {
       const existing = new Set(latestNotes.map((n) => n.id));
       return prev.filter((id) => existing.has(id));
     });
+    setExtraColLabel(AppSettingsService.get().plannerExtraColumnLabel);
     setBriefingTick((t) => t + 1);
   }, []);
 
@@ -554,11 +559,13 @@ export default function AiChatView() {
     const onDataChanged = () => refreshData();
 
     window.addEventListener(AI_MEMORY_UPDATED_EVENT, onMemoryUpdated);
+    window.addEventListener(APP_SETTINGS_EVENT, onDataChanged);
     window.addEventListener("focusflow-data-changed", onDataChanged);
     window.addEventListener("focusflow-db-synced", onDataChanged);
     window.addEventListener("tasks-updated", onDataChanged);
     return () => {
       window.removeEventListener(AI_MEMORY_UPDATED_EVENT, onMemoryUpdated);
+      window.removeEventListener(APP_SETTINGS_EVENT, onDataChanged);
       window.removeEventListener("focusflow-data-changed", onDataChanged);
       window.removeEventListener("focusflow-db-synced", onDataChanged);
       window.removeEventListener("tasks-updated", onDataChanged);
@@ -599,11 +606,12 @@ export default function AiChatView() {
     void briefingTick;
     void memoryItems;
     void notes;
+    void extraColLabel;
     return buildExternalAiBriefing({
       selectedNoteIds,
       strictMode,
     });
-  }, [selectedNoteIds, strictMode, briefingTick, memoryItems, notes]);
+  }, [selectedNoteIds, strictMode, briefingTick, memoryItems, notes, extraColLabel]);
 
   const briefingSizeKb = useMemo(() => {
     const bytes = new Blob([briefingText]).size;
@@ -2200,6 +2208,7 @@ export default function AiChatView() {
                     const hasExplicitActualOrCheck = dayEntry.item.slots.some(
                       (sl) =>
                         sl.actual_main !== undefined ||
+                        sl.actual_extra !== undefined ||
                         sl.actual_rest !== undefined ||
                         typeof sl.is_checked === "boolean"
                     );
@@ -2293,83 +2302,95 @@ export default function AiChatView() {
                             {dayEntry.item.slots.length > 0 && (
                               <div className="overflow-x-auto">
                                 <table className="w-full text-right border-collapse text-xs">
-                                  <thead>
-                                    <tr
-                                      className="border-b text-[11px] font-semibold"
-                                      style={{ borderColor: cardBorder, color: fgMuted }}
-                                    >
-                                      <th className="py-2 px-2.5 w-28">بازه زمانی</th>
-                                      <th className="py-2 px-2.5 w-24">برنامه · اصلی</th>
-                                      <th className="py-2 px-2.5 w-24">برنامه · استراحت</th>
-                                      {hasExplicitActualOrCheck && (
-                                        <th className="py-2 px-2.5 w-36">واقعی / تیک (پچ)</th>
-                                      )}
-                                      <th className="py-2 px-2.5">موضوع و فعالیت</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {dayEntry.item.slots.map((slot, sIdx) => {
-                                      const refRes = dayEntry.slotRefResolutions?.[sIdx];
-                                      const slotHasExplicitActualOrCheck =
-                                        slot.actual_main !== undefined ||
-                                        slot.actual_rest !== undefined ||
-                                        typeof slot.is_checked === "boolean";
-                                      return (
-                                        <tr
-                                          key={`${slot.entryId || sIdx}`}
-                                          className="border-b last:border-b-0"
-                                          style={{ borderColor: cardBorder }}
-                                        >
-                                          <td
-                                            dir="ltr"
-                                            className="py-2 px-2.5 font-mono tabular-nums text-[11px] text-right"
-                                            style={{ color: fg }}
+                                    <thead>
+                                      <tr
+                                        className="border-b text-[11px] font-semibold"
+                                        style={{ borderColor: cardBorder, color: fgMuted }}
+                                      >
+                                        <th className="py-2 px-2.5 w-28">بازه زمانی</th>
+                                        <th className="py-2 px-2.5 w-24">برنامه · اصلی</th>
+                                        <th className="py-2 px-2.5 w-28 text-sky-400">
+                                          برنامه · {extraColLabel}
+                                        </th>
+                                        <th className="py-2 px-2.5 w-24">برنامه · استراحت</th>
+                                        {hasExplicitActualOrCheck && (
+                                          <th className="py-2 px-2.5 w-40">واقعی / تیک (پچ)</th>
+                                        )}
+                                        <th className="py-2 px-2.5">موضوع و فعالیت</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {dayEntry.item.slots.map((slot, sIdx) => {
+                                        const refRes = dayEntry.slotRefResolutions?.[sIdx];
+                                        const slotHasExplicitActualOrCheck =
+                                          slot.actual_main !== undefined ||
+                                          slot.actual_extra !== undefined ||
+                                          slot.actual_rest !== undefined ||
+                                          typeof slot.is_checked === "boolean";
+                                        return (
+                                          <tr
+                                            key={`${slot.entryId || sIdx}`}
+                                            className="border-b last:border-b-0"
+                                            style={{ borderColor: cardBorder }}
                                           >
-                                            {slot.time_slot}
-                                          </td>
-                                          <td
-                                            className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
-                                            style={{ color: fg }}
-                                          >
-                                            {slot.plan_main ? `${toPersianDigits(slot.plan_main)} د` : "—"}
-                                          </td>
-                                          <td
-                                            className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
-                                            style={{ color: fgMuted }}
-                                          >
-                                            {slot.plan_rest ? `${toPersianDigits(slot.plan_rest)} د` : "—"}
-                                          </td>
-                                          {hasExplicitActualOrCheck && (
-                                            <td className="py-2 px-2.5 text-[11px]">
-                                              {slotHasExplicitActualOrCheck ? (
-                                                <div className="flex flex-wrap items-center gap-1">
-                                                  {slot.actual_main !== undefined && (
-                                                    <span className="px-1.5 py-0.5 rounded border border-indigo-500/35 bg-indigo-500/10 text-indigo-400 font-mono tabular-nums text-[10px]">
-                                                      اصلی: {slot.actual_main ? `${toPersianDigits(slot.actual_main)}د` : "خالی"}
-                                                    </span>
-                                                  )}
-                                                  {slot.actual_rest !== undefined && (
-                                                    <span className="px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-400 font-mono tabular-nums text-[10px]">
-                                                      استراحت: {slot.actual_rest ? `${toPersianDigits(slot.actual_rest)}د` : "خالی"}
-                                                    </span>
-                                                  )}
-                                                  {typeof slot.is_checked === "boolean" && (
-                                                    <span
-                                                      className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
-                                                        slot.is_checked
-                                                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
-                                                          : "border-rose-500/35 bg-rose-500/10 text-rose-400"
-                                                      }`}
-                                                    >
-                                                      {slot.is_checked ? "تیک ✓" : "برداشتن تیک"}
-                                                    </span>
-                                                  )}
-                                                </div>
-                                              ) : (
-                                                <span style={{ color: fgMuted }}>—</span>
-                                              )}
+                                            <td
+                                              dir="ltr"
+                                              className="py-2 px-2.5 font-mono tabular-nums text-[11px] text-right"
+                                              style={{ color: fg }}
+                                            >
+                                              {slot.time_slot}
                                             </td>
-                                          )}
+                                            <td
+                                              className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
+                                              style={{ color: fg }}
+                                            >
+                                              {slot.plan_main ? `${toPersianDigits(slot.plan_main)} د` : "—"}
+                                            </td>
+                                            <td className="py-2 px-2.5 font-mono tabular-nums text-[11px] text-sky-400">
+                                              {slot.plan_extra ? `${toPersianDigits(slot.plan_extra)} د` : "—"}
+                                            </td>
+                                            <td
+                                              className="py-2 px-2.5 font-mono tabular-nums text-[11px]"
+                                              style={{ color: fgMuted }}
+                                            >
+                                              {slot.plan_rest ? `${toPersianDigits(slot.plan_rest)} د` : "—"}
+                                            </td>
+                                            {hasExplicitActualOrCheck && (
+                                              <td className="py-2 px-2.5 text-[11px]">
+                                                {slotHasExplicitActualOrCheck ? (
+                                                  <div className="flex flex-wrap items-center gap-1">
+                                                    {slot.actual_main !== undefined && (
+                                                      <span className="px-1.5 py-0.5 rounded border border-indigo-500/35 bg-indigo-500/10 text-indigo-400 font-mono tabular-nums text-[10px]">
+                                                        اصلی: {slot.actual_main ? `${toPersianDigits(slot.actual_main)}د` : "خالی"}
+                                                      </span>
+                                                    )}
+                                                    {slot.actual_extra !== undefined && (
+                                                      <span className="px-1.5 py-0.5 rounded border border-sky-500/35 bg-sky-500/10 text-sky-400 font-mono tabular-nums text-[10px]">
+                                                        {extraColLabel}: {slot.actual_extra ? `${toPersianDigits(slot.actual_extra)}د` : "خالی"}
+                                                      </span>
+                                                    )}
+                                                    {slot.actual_rest !== undefined && (
+                                                      <span className="px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-400 font-mono tabular-nums text-[10px]">
+                                                        استراحت: {slot.actual_rest ? `${toPersianDigits(slot.actual_rest)}د` : "خالی"}
+                                                      </span>
+                                                    )}
+                                                    {typeof slot.is_checked === "boolean" && (
+                                                      <span
+                                                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                                          slot.is_checked
+                                                            ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-400"
+                                                            : "border-rose-500/35 bg-rose-500/10 text-rose-400"
+                                                        }`}
+                                                      >
+                                                        {slot.is_checked ? "تیک ✓" : "برداشتن تیک"}
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                ) : (
+                                                  <span style={{ color: fgMuted }}>—</span>
+                                                )}
+                                              </td>
+                                            )}
                                           <td className="py-2 px-2.5 space-y-1" style={{ color: fg }}>
                                             <div>{slot.subject || "—"}</div>
                                             {refRes && (
@@ -2474,11 +2495,17 @@ export default function AiChatView() {
                         <span>
                           مقایسه با الگوی فعلی («{cmp.name}»): {toPersianDigits(cmp.slotsCount)} پارت ·{" "}
                           {toPersianDigits(cmp.totalPlanMainMinutes)}د مطالعه
+                          {(cmp.totalPlanExtraMinutes || 0) > 0
+                            ? ` · ${toPersianDigits(cmp.totalPlanExtraMinutes)}د ${extraColLabel}`
+                            : ""}
                         </span>
                         <ArrowLeft className="h-3 w-3 text-indigo-400" />
                         <span className="font-bold text-indigo-400">
                           {toPersianDigits(presetPreview.item.slots.length)} پارت ·{" "}
                           {toPersianDigits(presetPreview.totalPlanMainMinutes)}د مطالعه
+                          {presetPreview.totalPlanExtraMinutes > 0
+                            ? ` · ${toPersianDigits(presetPreview.totalPlanExtraMinutes)}د ${extraColLabel}`
+                            : ""}
                         </span>
                       </div>
                     )}
@@ -2495,6 +2522,9 @@ export default function AiChatView() {
                             >
                               <th className="py-2 px-2.5 w-28">بازه زمانی</th>
                               <th className="py-2 px-2.5 w-24">برنامه · اصلی</th>
+                              <th className="py-2 px-2.5 w-28 text-sky-400">
+                                برنامه · {extraColLabel}
+                              </th>
                               <th className="py-2 px-2.5 w-24">برنامه · استراحت</th>
                               <th className="py-2 px-2.5">موضوع و فعالیت</th>
                             </tr>
@@ -2518,6 +2548,9 @@ export default function AiChatView() {
                                   style={{ color: fg }}
                                 >
                                   {slot.plan_main ? `${toPersianDigits(slot.plan_main)} د` : "—"}
+                                </td>
+                                <td className="py-2 px-2.5 font-mono tabular-nums text-[11px] text-sky-400">
+                                  {slot.plan_extra ? `${toPersianDigits(slot.plan_extra)} د` : "—"}
                                 </td>
                                 <td
                                   className="py-2 px-2.5 font-mono tabular-nums text-[11px]"

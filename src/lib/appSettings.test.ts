@@ -4,6 +4,8 @@ import {
   APP_SETTINGS_KEY,
   AppSettingsService,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_PLANNER_EXTRA_COLUMN_LABEL,
+  DEFAULT_PLANNER_EXTRA_COLUMN_MEANING,
   normalizeAppSettings,
 } from "./appSettings";
 import { MAIN_NAV_IDS } from "./navigation";
@@ -216,5 +218,34 @@ test("AppSettingsService setMenuOrder normalizes, persists, updates ordered nav 
     (globalThis as any).window = prevWindow;
   }
 });
+
+test("AppSettingsService persists and normalizes custom plannerExtraColumnLabel and plannerExtraColumnMeaning", () => {
+  const mockStorage = createMockLocalStorage();
+  (globalThis as any).localStorage = mockStorage;
+
+  const initial = AppSettingsService.get();
+  assert.equal(initial.plannerExtraColumnLabel, DEFAULT_PLANNER_EXTRA_COLUMN_LABEL);
+  assert.equal(initial.plannerExtraColumnMeaning, DEFAULT_PLANNER_EXTRA_COLUMN_MEANING);
+
+  const updated = AppSettingsService.update({
+    plannerExtraColumnLabel: "  شیفت داروخانه  ",
+    plannerExtraColumnMeaning: "  ساعات کار در داروخانه و کارآموزی روزانه  ",
+  });
+  assert.equal(updated.plannerExtraColumnLabel, "شیفت داروخانه");
+  assert.equal(updated.plannerExtraColumnMeaning, "ساعات کار در داروخانه و کارآموزی روزانه");
+
+  const stored = AppSettingsService.get();
+  assert.equal(stored.plannerExtraColumnLabel, "شیفت داروخانه");
+  assert.equal(stored.plannerExtraColumnMeaning, "ساعات کار در داروخانه و کارآموزی روزانه");
+
+  // Blank/whitespace strings or invalid types fall back to defaults cleanly
+  const normalizedBlank = normalizeAppSettings({
+    plannerExtraColumnLabel: "   ",
+    plannerExtraColumnMeaning: "",
+  });
+  assert.equal(normalizedBlank.plannerExtraColumnLabel, DEFAULT_PLANNER_EXTRA_COLUMN_LABEL);
+  assert.equal(normalizedBlank.plannerExtraColumnMeaning, DEFAULT_PLANNER_EXTRA_COLUMN_MEANING);
+});
+
 
 

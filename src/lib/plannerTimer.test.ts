@@ -7,6 +7,7 @@ import {
   isSlotCurrentTime,
   parseTimeSlotBounds,
   parseTimeSlotDuration,
+  resolvePlannerTimerLane,
 } from "./plannerTimer";
 import { PlannerEntry, PlannerStore, getLocalModifiedTime } from "./store";
 
@@ -217,3 +218,80 @@ test("Untouched fresh device keeps mtime at 0", () => {
   PlannerStore.listByDate("2026-11-29");
   assert.equal(getLocalModifiedTime(), 0);
 });
+
+test("Scenario 3: Timer routes to actual_extra when only plan_extra > 0, prioritizes actual_main when both exist, and balances rest", () => {
+  const mockWindow = createMockWindow();
+  (globalThis as any).window = mockWindow;
+  (globalThis as any).localStorage = mockWindow.localStorage;
+
+  assert.equal(resolvePlannerTimerLane({ plan_main: "", plan_extra: "120" }), "extra");
+  assert.equal(resolvePlannerTimerLane({ plan_main: "60", plan_extra: "60" }), "main");
+  assert.equal(resolvePlannerTimerLane({ plan_main: "", plan_extra: "" }), "main");
+
+  // Extra-only row (e.g. shop shift): 120m planned extra, 30m planned rest, 20m already in actual_extra + 80m timed -> 100m actual_extra, 50m actual_rest
+  const shopEntry = PlannerStore.create("2026-11-29", {
+    time_slot: "09:00 - 11:30",
+    plan_main: "",
+    plan_extra: "120",
+    plan_rest: "30",
+    actual_extra: "20",
+    subject: "مغازه",
+  });
+  const timerExtra = PlannerTimerService.startTimer(shopEntry, 150);
+  assert.equal(timerExtra.targetLane, "extra");
+  assert.equal(timerExtra.accumulatedSeconds, 1200);
+  mockWindow.localStorage.setItem(
+    "focusflow_active_planner_timer",
+    JSON.stringify({ ...timerExtra, startedAt: Date.now() - 80 * 60 * 1000 })
+  );
+  const stopExtra = PlannerTimerService.stopTimer(shopEntry.id);
+  assert.ok(stopExtra?.entry);
+  assert.equal(stopExtra.entry.actual_extra, "100");
+  assert.equal(stopExtra.entry.actual_main, "");
+  assert.equal(stopExtra.entry.actual_rest, "50");
+
+  // Mixed row (both plan_main and plan_extra > 0): prioritizes actual_main and subtracts both lanes from total budget (90 + 60 + 30 = 180)
+  const mixedEntry = PlannerStore.create("2026-11-29", {
+    time_slot: "14:00 - 17:00",
+    plan_main: "90",
+    plan_extra: "60",
+    plan_rest: "30",
+    actual_extra: "60",
+    subject: "ترکیبی",
+  });
+  const timerMixed = PlannerTimerService.startTimer(mixedEntry, 180);
+  assert.equal(timerMixed.targetLane, "main");
+  mockWindow.localStorage.setItem(
+    "focusflow_active_planner_timer",
+    JSON.stringify({ ...timerMixed, startedAt: Date.now() - 80 * 60 * 1000 })
+  );
+  const stopMixed = PlannerTimerService.stopTimer(mixedEntry.id);
+  assert.ok(stopMixed?.entry);
+  assert.equal(stopMixed.entry.actual_main, "80");
+  assert.equal(stopMixed.entry.actual_extra, "60");
+  assert.equal(stopMixed.entry.actual_rest, "40");
+});
+
+test("Scenario 4: computeMissedRestPatch detects missed plan_extra slots and skips already logged actual_extra rows", () => {
+  const now = new Date(2026, 10, 29, 19, 1, 0);
+
+  const missedExtra = makeEntry({
+    id: "e-extra-1",
+    date: "2026-11-29",
+    time_slot: "15:00 - 18:00",
+    plan_main: "",
+    plan_extra: "150",
+    plan_rest: "30",
+    subject: "مغازه",
+  });
+  assert.deepEqual(computeMissedRestPatch(missedExtra, now, null), {
+    actual_rest: "180",
+  });
+
+  const loggedExtra = makeEntry({
+    ...missedExtra,
+    actual_extra: "140",
+  });
+  assert.equal(computeMissedRestPatch(loggedExtra, now, null), null);
+});
+

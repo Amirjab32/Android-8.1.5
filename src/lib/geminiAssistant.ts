@@ -40,7 +40,8 @@ import {
   todayShamsiShort,
   toShamsiShort,
 } from "./shamsi";
-import { parseMinutesValue } from "./plannerTimer";
+import { parseMinutesValue, resolvePlannerTimerLane } from "./plannerTimer";
+import { AppSettingsService } from "./appSettings";
 import { getHistoryForMonth, isValidIsoDate } from "./postpone";
 import {
   getSubtaskLiveSeconds,
@@ -857,10 +858,12 @@ export interface ExternalAiPatchPlannerSlot {
   entryId?: string;
   time_slot: string;
   plan_main: string;
+  plan_extra?: string;
   plan_rest: string;
   subject: string;
   task_id?: string | null;
   actual_main?: string;
+  actual_extra?: string;
   actual_rest?: string;
   is_checked?: boolean;
 }
@@ -875,6 +878,7 @@ export interface ExternalAiPatchPlannerDay {
 export interface ExternalAiPatchPlannerPresetSlot {
   time_slot: string;
   plan_main: string;
+  plan_extra?: string;
   plan_rest: string;
   subject: string;
   order?: number;
@@ -1026,11 +1030,13 @@ export interface ParsedExternalPatchResult {
     plannerPreset:
       | (ParsedExternalPatchPreviewItem<ExternalAiPatchPlannerPreset> & {
           totalPlanMainMinutes: number;
+          totalPlanExtraMinutes: number;
           totalPlanRestMinutes: number;
           targetPresetName?: string;
           currentPresetComparison?: {
             name: string;
             totalPlanMainMinutes: number;
+            totalPlanExtraMinutes: number;
             totalPlanRestMinutes: number;
             slotsCount: number;
             slots: PlannerPreset["slots"];
@@ -1150,7 +1156,9 @@ const DELETED_ACTIVITY_LABEL = "سایر / فعالیت حذف‌شده";
 function isPlannerSlotActive(s: PlannerEntry): boolean {
   return Boolean(
     (s.plan_main || "").trim() ||
+      (s.plan_extra || "").trim() ||
       (s.actual_main || "").trim() ||
+      (s.actual_extra || "").trim() ||
       (s.actual_rest || "").trim() ||
       (s.subject || "").trim() ||
       s.is_checked ||
@@ -1319,6 +1327,10 @@ export function buildExternalAiBriefing(options?: {
   const konkurDate = MotivationStore.getKonkurDate();
   const finalExamsDate = MotivationStore.getFinalExamsDate();
 
+  const appSettings = AppSettingsService.get();
+  const extraColLabel = appSettings.plannerExtraColumnLabel;
+  const extraColMeaning = appSettings.plannerExtraColumnMeaning;
+
   // --- الف) دستورالعمل نقش و قرارداد پچ ---
   const personaText = strictMode
     ? "شخصیت فعال: مربی سخت‌گیر و رک (STRICT_MODE=TRUE). بدون تعارف به بهانه‌ها (`excuse`)، قول‌های عمل‌نشده (`promise`) و آمار تعویق استناد کن و تصمیم‌های واقع‌بینانه بگیر."
@@ -1330,6 +1342,7 @@ export function buildExternalAiBriefing(options?: {
     `=== الف) دستورالعمل نقش، قانون اطمینان و قرارداد پچ FocusFlow (نسخه ۲) ===`,
     `تو مشاور شخصی و مربی برنامه‌ریزی کاربر در اپلیکیشن FocusFlow هستی.`,
     personaText,
+    `ستون سوم پلنر ("${extraColLabel}"): ${extraColMeaning}`,
     `- اگر کاربر فایل‌های آرشیو ماهانه (\`[READ-ONLY MONTHLY ARCHIVE]\`) را هم به صورت دستی پیوست کرد، برای شناخت روند ماه‌های قبل از آن‌ها استفاده کن ولی پچ نهایی (\`focusflow_patch_v2\`) را منحصراً با IDهای موجود در همین LIVE BRIEFING بساز.`,
     `- قانون نمره‌گذاری اطمینان (۱ تا ۱۰): در حافظه ۱۰۰ خطی پایین، موارد \`confirmed\` (نمره ۹-۱۰) حقایق تاییدشده هستند. موارد \`hypothesis\` یا دارای نمره زیر ۸/۱۰ حدس محسوب می‌شوند؛ قبل از هر تصمیم حساس یا چیدن برنامه بر اساس حدس‌های زیر ۸/۱۰، حتماً ۱ تا ۳ سوال کوتاه و صریح برای راستی‌آزمایی بپرس.`,
     `- قانون گفتگوی عادی در برابر خروجی پچ:`,
@@ -1337,11 +1350,12 @@ export function buildExternalAiBriefing(options?: {
     `  ۲) فقط وقتی کاربر دقیقاً گفت «پچ نهایی رو بده» (یا درخواست پچ کرد)، یک یا چند بلوک JSON کوچک داخل \`\`\`json ... \`\`\` با ساختار استاندارد \`focusflow_patch_v2\` برگردان (نسخه \`focusflow_patch_v1\` هم همچنان پشتیبانی می‌شود).`,
     `  ۳) هیچ‌وقت فایل کامل db.json را بازسازی نکن! فقط فیلدهای موردنیاز را بفرست و شناسه‌های \`taskId\`، \`entryId\`، \`noteId\`، \`folderId\`، \`activityId\`، \`habitId\`، \`topicId\`، \`memoryId\`، \`presetId\` و \`targetId\` را دقیقاً بدون تغییر از بخش‌های (ب) و (ج) کپی کن.`,
     `  ۴) اگر پچ طولانی است (مثلاً بیش از ۳۵۰ تا ۴۰۰ خط JSON)، می‌توانی خروجی را در ۲ تا ۳ بخش با همین فرمت \`focusflow_patch_v2\` بفرستی (بخش ۱: تسک‌ها و حافظه، بخش ۲: پلنر و تمپلیت، بخش ۳: نوت/عادت/SRS/انگیزه). روی \`create_tasks\` فیلد \`client_ref\` بگذار و در \`update_planner\` از \`"task_id": "@ref:<client_ref>"\` برای اتصال خودکار تسک تازه‌ساخته‌شده به پارت پلنر استفاده کن.`,
-    `  ۵) قوانین مهم برای \`update_planner\`:`,
+    `  ۵) قوانین مهم برای \`update_planner\` و \`update_planner_preset\`:`,
     `     • هر روز در \`update_planner\` دارای فیلد \`"mode": "merge" | "replace_day"\` است (پیش‌فرض \`"merge"\`).`,
     `     • وقتی بخشی از روز گذشته و ثبت زمانی دارد (معمولاً **امروز**)، از \`"mode": "merge"\` استفاده کن و فقط \`entryId\`های باقی‌مانده روز را ویرایش کن (یا در صورت نیاز \`delete_entry_ids\` بده) تا سابقه تایم‌های ثبت‌شده صبح پاک نشود.`,
     `     • برای **روزهای آینده** یا وقتی کل روز باید از صفر تمیز چیده شود، از \`"mode": "replace_day"\` استفاده کن.`,
-    `     • فیلدهای \`actual_main\`، \`actual_rest\` و \`is_checked\` در اسلات‌های پلنر **اختیاری** هستند و نباید آن‌ها را تغییر دهی، مگر اینکه کاربر صراحتاً درخواست اصلاح یا پر کردن زمان واقعی/تیک را کرده باشد.`,
+    `     • برای فعالیت‌های منطبق با ستون سوم پلنر («${extraColLabel}» — ${extraColMeaning}) باید زمان برنامه‌ریزی را در فیلد اختیاری \`plan_extra\` بگذاری و \`plan_main\` را منحصراً برای مطالعه و تمرین اصلی نگه داری.`,
+    `     • فیلدهای \`actual_main\`، \`actual_extra\`، \`actual_rest\` و \`is_checked\` در اسلات‌های پلنر **اختیاری** هستند و نباید آن‌ها را تغییر دهی، مگر اینکه کاربر صراحتاً درخواست اصلاح یا پر کردن زمان واقعی/تیک را کرده باشد.`,
     `     • در فیلد \`subject\` اسلات‌های پلنر از پرانتز \`(...)\` و خط‌تیره اضافه که توسط پارسر پلنر به \`#هشتگ\` تبدیل می‌شوند پرهیز کن و عنوان را ساده بنویس.`,
     `- ساختار استاندارد پچ \`focusflow_patch_v2\` (هر فیلد اختیاری است):`,
     `{`,
@@ -1352,8 +1366,8 @@ export function buildExternalAiBriefing(options?: {
     `  "delete_tasks": [{ "taskId": "...", "reason": "علت حذف" }],`,
     `  "reschedule_overdue": [{ "mode": "to_date|spread_daily", "startDate": "YYYY-MM-DD", "maxPerDay": 4, "taskIds": ["اختیاری"] }],`,
     `  "bulk_reschedule_by_tags": [{ "tags": ["ریاضی"], "shiftDays": 1, "newScheduledDate": "YYYY-MM-DD" }],`,
-    `  "update_planner": [{ "date": "YYYY-MM-DD", "mode": "merge|replace_day", "delete_entry_ids": ["اختیاری در حالت merge"], "slots": [{ "entryId": "اختیاری برای آپدیت سطر موجود", "time_slot": "07:30 - 09:00", "plan_main": "90", "plan_rest": "15", "subject": "عنوان ساده", "task_id": "taskId یا @ref:<client_ref> یا null", "actual_main": "اختیاری", "actual_rest": "اختیاری", "is_checked": false }] }],`,
-    `  "update_planner_preset": { "mode": "update_active|create_and_activate|update_by_id", "presetId": "اختیاری", "name": "نام الگو", "activate": true, "slots": [{ "time_slot": "07:30 - 09:00", "plan_main": "90", "plan_rest": "15", "subject": "عنوان" }] },`,
+    `  "update_planner": [{ "date": "YYYY-MM-DD", "mode": "merge|replace_day", "delete_entry_ids": ["اختیاری در حالت merge"], "slots": [{ "entryId": "اختیاری برای آپدیت سطر موجود", "time_slot": "07:30 - 09:00", "plan_main": "90", "plan_extra": "اختیاری (دقیقه ${extraColLabel})", "plan_rest": "15", "subject": "عنوان ساده", "task_id": "taskId یا @ref:<client_ref> یا null", "actual_main": "اختیاری", "actual_extra": "اختیاری", "actual_rest": "اختیاری", "is_checked": false }] }],`,
+    `  "update_planner_preset": { "mode": "update_active|create_and_activate|update_by_id", "presetId": "اختیاری", "name": "نام الگو", "activate": true, "slots": [{ "time_slot": "07:30 - 09:00", "plan_main": "90", "plan_extra": "اختیاری (دقیقه ${extraColLabel})", "plan_rest": "15", "subject": "عنوان" }] },`,
     `  "create_notes": [{ "title": "...", "content": "...", "folder_id": "folderId یا null", "tags": ["..."], "is_pinned": false }],`,
     `  "format_notes": [{ "noteId": "...", "newTitle": "اختیاری", "newContent": "متن کامل جدید" }],`,
     `  "manage_habits": [{ "op": "add|update|delete", "habitId": "برای update/delete", "name": "...", "color": "#6366f1", "group_id": "اختیاری یا null", "reminder_time": "HH:mm یا null", "reminder_enabled": false }],`,
@@ -1387,24 +1401,34 @@ export function buildExternalAiBriefing(options?: {
     if (!hasData) return null;
     let planMain = 0;
     let actualMain = 0;
+    let planExtra = 0;
+    let actualExtra = 0;
     let actualRest = 0;
     for (const s of slots) {
       planMain += parseMinutesValue(s.plan_main);
-      const act = parseMinutesValue(s.actual_main);
+      planExtra += parseMinutesValue(s.plan_extra);
+      const lane = resolvePlannerTimerLane(s);
       const elapsedMin = Math.floor((s.elapsed_seconds || 0) / 60);
-      actualMain += act > 0 ? act : elapsedMin;
+      const am = parseMinutesValue(s.actual_main);
+      const ae = parseMinutesValue(s.actual_extra);
+      actualMain += am > 0 ? am : lane === "main" ? elapsedMin : 0;
+      actualExtra += ae > 0 ? ae : lane === "extra" ? elapsedMin : 0;
       actualRest += parseMinutesValue(s.actual_rest, true);
     }
-    return { planMain, actualMain, actualRest };
+    return { planMain, actualMain, planExtra, actualExtra, actualRest };
   };
 
   // Last 30 days (daily)
   const activeDayLines: string[] = [];
   let sum30Plan = 0;
   let sum30Actual = 0;
+  let sum30PlanExtra = 0;
+  let sum30ActualExtra = 0;
   let count30 = 0;
   let sum7Plan = 0;
   let sum7Actual = 0;
+  let sum7PlanExtra = 0;
+  let sum7ActualExtra = 0;
   let count7 = 0;
 
   const sorted30Dates = Array.from(plannerByDate30.keys()).sort();
@@ -1418,15 +1442,20 @@ export function buildExternalAiBriefing(options?: {
     const day = summarizePlannerDay(daySlots);
     if (!day) continue;
     const ratio = day.planMain > 0 ? Math.round((day.actualMain / day.planMain) * 100) : 0;
+    const extraRatio = day.planExtra > 0 ? Math.round((day.actualExtra / day.planExtra) * 100) : 0;
     activeDayLines.push(
-      `  - ${toShamsiShort(d)} (${d}): برنامه ${day.planMain}د | واقعی ${day.actualMain}د | استراحت ${day.actualRest}د | تحقق ${ratio}%`
+      `  - ${toShamsiShort(d)} (${d}): اصلی: ${day.actualMain}د/${day.planMain}د (${ratio}%) | ${extraColLabel}: ${day.actualExtra}د/${day.planExtra}د (${extraRatio}%) | استراحت: ${day.actualRest}د`
     );
     sum30Plan += day.planMain;
     sum30Actual += day.actualMain;
+    sum30PlanExtra += day.planExtra;
+    sum30ActualExtra += day.actualExtra;
     count30 += 1;
     if (d >= start7Greg) {
       sum7Plan += day.planMain;
       sum7Actual += day.actualMain;
+      sum7PlanExtra += day.planExtra;
+      sum7ActualExtra += day.actualExtra;
       count7 += 1;
     }
 
@@ -1437,16 +1466,26 @@ export function buildExternalAiBriefing(options?: {
       const slotTokens: string[] = [];
       for (const s of sortedSlots) {
         const pm = parseMinutesValue(s.plan_main);
-        const amRaw = parseMinutesValue(s.actual_main);
+        const pe = parseMinutesValue(s.plan_extra);
+        const lane = resolvePlannerTimerLane(s);
         const elapsedMin = Math.floor((s.elapsed_seconds || 0) / 60);
-        const am = amRaw > 0 ? amRaw : elapsedMin;
+        const amRaw = parseMinutesValue(s.actual_main);
+        const aeRaw = parseMinutesValue(s.actual_extra);
+        const am = amRaw > 0 ? amRaw : lane === "main" ? elapsedMin : 0;
+        const ae = aeRaw > 0 ? aeRaw : lane === "extra" ? elapsedMin : 0;
         const ar = parseMinutesValue(s.actual_rest, true);
-        if (pm === 0 && am === 0 && ar === 0) continue;
+        if (pm === 0 && pe === 0 && am === 0 && ae === 0 && ar === 0) continue;
 
         const parts: string[] = [];
-        if (pm > 0) parts.push(`برنامه ${pm}د`);
-        if (am > 0 || pm > 0) parts.push(`واقعی ${am}د`);
-        if (ar > 0) parts.push(`استراحت ${ar}د`);
+        if (pe > 0 || ae > 0) {
+          if (pm > 0 || am > 0) parts.push(`اصلی: ${am}د/${pm}د`);
+          parts.push(`${extraColLabel}: ${ae}د/${pe}د`);
+          if (ar > 0) parts.push(`استراحت: ${ar}د`);
+        } else {
+          if (pm > 0) parts.push(`برنامه ${pm}د`);
+          if (am > 0 || pm > 0) parts.push(`واقعی ${am}د`);
+          if (ar > 0) parts.push(`استراحت ${ar}د`);
+        }
 
         const compactSlot =
           (s.time_slot || "").trim().replace(/\s*-\s*/g, "-") || "00:00-00:00";
@@ -1461,9 +1500,16 @@ export function buildExternalAiBriefing(options?: {
   const avg30Actual = count30 > 0 ? Math.round(sum30Actual / count30) : 0;
   const avg30Plan = count30 > 0 ? Math.round(sum30Plan / count30) : 0;
   const avg30Ratio = sum30Plan > 0 ? Math.round((sum30Actual / sum30Plan) * 100) : 0;
+  const avg30ActualExtra = count30 > 0 ? Math.round(sum30ActualExtra / count30) : 0;
+  const avg30PlanExtra = count30 > 0 ? Math.round(sum30PlanExtra / count30) : 0;
+  const avg30ExtraRatio = sum30PlanExtra > 0 ? Math.round((sum30ActualExtra / sum30PlanExtra) * 100) : 0;
+
   const avg7Actual = count7 > 0 ? Math.round(sum7Actual / count7) : 0;
   const avg7Plan = count7 > 0 ? Math.round(sum7Plan / count7) : 0;
   const avg7Ratio = sum7Plan > 0 ? Math.round((sum7Actual / sum7Plan) * 100) : 0;
+  const avg7ActualExtra = count7 > 0 ? Math.round(sum7ActualExtra / count7) : 0;
+  const avg7PlanExtra = count7 > 0 ? Math.round(sum7PlanExtra / count7) : 0;
+  const avg7ExtraRatio = sum7PlanExtra > 0 ? Math.round((sum7ActualExtra / sum7PlanExtra) * 100) : 0;
 
   // Tag & Activity time stats
   const tagStats = new Map<string, { totalMin: number; count: number }>();
@@ -1548,11 +1594,12 @@ export function buildExternalAiBriefing(options?: {
 
   const sectionB = [
     `=== ب) کارنامه رفتاری ۳۰ روز اخیر ===`,
+    `ستون سوم پلنر ("${extraColLabel}"): ${extraColMeaning}`,
     `امروز: ${todayShamsi()} (${todayShamsiShort()} | ${todayGreg}) | ساعت: ${currentTime}`,
     `فردا: ${toShamsiShort(tomorrowGreg)} (${tomorrowGreg}) | پس‌فردا: ${toShamsiShort(dayAfterTomorrowGreg)} (${dayAfterTomorrowGreg})`,
     `روزشمار کنکور: ${konkurDaysLeft} روز مانده (${toShamsiShort(konkurDate)} | ${konkurDate}) | امتحانات نهایی: ${finalDaysLeft} روز مانده (${toShamsiShort(finalExamsDate)} | ${finalExamsDate})`,
     pinnedOrTopMemories.length > 0 ? `خاطرات تلخ انگیزشی:\n${pinnedOrTopMemories.join("\n")}` : "",
-    `خلاصه پلنر ۳۰ روز اخیر (${count30} روز فعال): میانگین ۳۰روزه ${avg30Actual}د از ${avg30Plan}د (${avg30Ratio}%) | میانگین ۷روزه ${avg7Actual}د از ${avg7Plan}د (${avg7Ratio}%)`,
+    `خلاصه پلنر ۳۰ روز اخیر (${count30} روز فعال): اصلی ۳۰روزه ${avg30Actual}د/${avg30Plan}د (${avg30Ratio}%) و ${extraColLabel} ${avg30ActualExtra}د/${avg30PlanExtra}د (${avg30ExtraRatio}%) | اصلی ۷روزه ${avg7Actual}د/${avg7Plan}د (${avg7Ratio}%) و ${extraColLabel} ${avg7ActualExtra}د/${avg7PlanExtra}د (${avg7ExtraRatio}%)`,
     activeDayLines.length > 0 ? activeDayLines.join("\n") : "  - داده‌ای در پلنر ۳۰ روز اخیر ثبت نشده است.",
     hourly7Lines.length > 0 ? `تاریخچه ساعتی ۷ روز اخیر پلنر (تا دیروز):\n${hourly7Lines.join("\n")}` : "",
     tagAvgLines.length > 0 ? `میانگین زمان واقعی بر حسب هشتگ:\n${tagAvgLines.join("\n")}` : "",
@@ -1617,7 +1664,7 @@ export function buildExternalAiBriefing(options?: {
         typeof s.timer_started_at === "number" &&
         Number.isFinite(s.timer_started_at) &&
         s.timer_started_at > 0;
-      return `  - [entryId=${s.id}] ${s.time_slot} | subject="${s.subject || ""}" | plan_main="${s.plan_main || ""}" | plan_rest="${s.plan_rest || ""}" | actual_main="${s.actual_main || ""}" | actual_rest="${s.actual_rest || ""}" | task_id=${s.task_id ? `"${s.task_id}"` : "null"} | checked=${s.is_checked ? "true" : "false"} | elapsed_min=${elapsedMin} | running=${isRunning ? "true" : "false"}`;
+      return `  - [entryId=${s.id}] ${s.time_slot} | subject="${s.subject || ""}" | plan_main="${s.plan_main || ""}" | plan_extra="${s.plan_extra || ""}" | plan_rest="${s.plan_rest || ""}" | actual_main="${s.actual_main || ""}" | actual_extra="${s.actual_extra || ""}" | actual_rest="${s.actual_rest || ""}" | task_id=${s.task_id ? `"${s.task_id}"` : "null"} | checked=${s.is_checked ? "true" : "false"} | elapsed_min=${elapsedMin} | running=${isRunning ? "true" : "false"}`;
     });
     return `${label} (${toShamsiShort(dateStr)} | ${dateStr}):\n${lines.join("\n")}`;
   };
@@ -1643,7 +1690,7 @@ export function buildExternalAiBriefing(options?: {
     presetHeaderLines.push(`  اسلات‌های پریست فعال (${activePreset.name}):`);
     activePreset.slots.forEach((s, idx) => {
       presetHeaderLines.push(
-        `    - #${idx + 1} ${s.time_slot} | subject="${s.subject || ""}" | plan_main="${s.plan_main || ""}" | plan_rest="${s.plan_rest || ""}"`
+        `    - #${idx + 1} ${s.time_slot} | subject="${s.subject || ""}" | plan_main="${s.plan_main || ""}" | plan_extra="${s.plan_extra || ""}" | plan_rest="${s.plan_rest || ""}"`
       );
     });
   }
@@ -1743,6 +1790,7 @@ export interface ArchiveMonthOption {
 function hasPlannerSlotActual(s: PlannerEntry): boolean {
   return (
     parseMinutesValue(s.actual_main) > 0 ||
+    parseMinutesValue(s.actual_extra) > 0 ||
     parseMinutesValue(s.actual_rest, true) > 0 ||
     Boolean(s.is_checked) ||
     (s.elapsed_seconds || 0) > 0
@@ -1751,19 +1799,25 @@ function hasPlannerSlotActual(s: PlannerEntry): boolean {
 
 function isPlannerSlotMeaningful(s: PlannerEntry): boolean {
   const pm = parseMinutesValue(s.plan_main);
+  const pe = parseMinutesValue(s.plan_extra);
   const pr = parseMinutesValue(s.plan_rest, true);
-  const amRaw = parseMinutesValue(s.actual_main);
+  const lane = resolvePlannerTimerLane(s);
   const elapsedSeconds = s.elapsed_seconds || 0;
   const elapsedMin = Math.floor(elapsedSeconds / 60);
-  const am = amRaw > 0 ? amRaw : elapsedMin;
+  const amRaw = parseMinutesValue(s.actual_main);
+  const aeRaw = parseMinutesValue(s.actual_extra);
+  const am = amRaw > 0 ? amRaw : lane === "main" ? elapsedMin : 0;
+  const ae = aeRaw > 0 ? aeRaw : lane === "extra" ? elapsedMin : 0;
   const ar = parseMinutesValue(s.actual_rest, true);
   const rawSubject = (s.subject || "").trim().replace(/\s+/g, " ");
   const hasSubject = rawSubject.length > 0 && rawSubject !== "بدون عنوان";
 
   return (
     pm > 0 ||
+    pe > 0 ||
     pr > 0 ||
     am > 0 ||
+    ae > 0 ||
     ar > 0 ||
     Boolean(s.is_checked) ||
     elapsedSeconds > 0 ||
@@ -1835,6 +1889,10 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
   const monthStartGreg = jalaliToGregorian(safeJy, safeJm, 1);
   const monthEndGreg = jalaliToGregorian(safeJy, safeJm, totalDaysInMonth);
   const todayGreg = getGregorianToday();
+
+  const appSettings = AppSettingsService.get();
+  const extraColLabel = appSettings.plannerExtraColumnLabel;
+  const extraColMeaning = appSettings.plannerExtraColumnMeaning;
 
   const header = `[READ-ONLY MONTHLY ARCHIVE | ماه: ${monthName} | فقط برای تحلیل تاریخچه رفتاری در کنار Live Briefing — هرگز برای این فایل پچ نساز]`;
 
@@ -1932,6 +1990,8 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
 
   let totalPlanMain = 0;
   let totalActualMain = 0;
+  let totalPlanExtra = 0;
+  let totalActualExtra = 0;
   let totalActualRest = 0;
   let plannerActiveDays = 0;
   let totalTimelineMin = 0;
@@ -1948,20 +2008,28 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
 
     let dayPlanMain = 0;
     let dayActualMain = 0;
+    let dayPlanExtra = 0;
+    let dayActualExtra = 0;
     let dayActualRest = 0;
     const slotLines: string[] = [];
 
     for (const s of slots) {
       const pm = parseMinutesValue(s.plan_main);
+      const pe = parseMinutesValue(s.plan_extra);
       const pr = parseMinutesValue(s.plan_rest, true);
-      const amRaw = parseMinutesValue(s.actual_main);
+      const lane = resolvePlannerTimerLane(s);
       const elapsedSeconds = s.elapsed_seconds || 0;
       const elapsedMin = Math.floor(elapsedSeconds / 60);
-      const am = amRaw > 0 ? amRaw : elapsedMin;
+      const amRaw = parseMinutesValue(s.actual_main);
+      const aeRaw = parseMinutesValue(s.actual_extra);
+      const am = amRaw > 0 ? amRaw : lane === "main" ? elapsedMin : 0;
+      const ae = aeRaw > 0 ? aeRaw : lane === "extra" ? elapsedMin : 0;
       const ar = parseMinutesValue(s.actual_rest, true);
 
       dayPlanMain += pm;
       dayActualMain += am;
+      dayPlanExtra += pe;
+      dayActualExtra += ae;
       dayActualRest += ar;
 
       if (!isPlannerSlotMeaningful(s)) continue;
@@ -1969,14 +2037,16 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
       const rawSubj = (s.subject || "").trim().replace(/\s+/g, " ");
       const subj = rawSubj.slice(0, 60) || "بدون عنوان";
       const tick = s.is_checked ? "✓" : "○";
-      const isMissedPlanned = pm > 0 && am === 0 && ar === 0 && !s.is_checked;
+      const isMissedPlanned = (pm > 0 || pe > 0) && am === 0 && ae === 0 && ar === 0 && !s.is_checked;
       const metrics: string[] = [];
-      if (pm > 0) metrics.push(`برنامه ${pm}د`);
+      if (pm > 0) metrics.push(`برنامه اصلی ${pm}د`);
+      if (pe > 0) metrics.push(`برنامه ${extraColLabel} ${pe}د`);
       if (pr > 0) metrics.push(`برنامه استراحت ${pr}د`);
       if (isMissedPlanned) {
         metrics.push(`واقعی 0د — انجام‌نشده`);
       } else {
-        if (am > 0) metrics.push(`واقعی ${am}د`);
+        if (am > 0) metrics.push(`واقعی اصلی ${am}د`);
+        if (ae > 0) metrics.push(`واقعی ${extraColLabel} ${ae}د`);
         if (ar > 0) metrics.push(`استراحت ${ar}د`);
       }
       slotLines.push(
@@ -1988,6 +2058,8 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
       plannerActiveDays += 1;
       totalPlanMain += dayPlanMain;
       totalActualMain += dayActualMain;
+      totalPlanExtra += dayPlanExtra;
+      totalActualExtra += dayActualExtra;
       totalActualRest += dayActualRest;
     }
 
@@ -1997,9 +2069,10 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
     }
 
     const dayPct = dayPlanMain > 0 ? Math.round((dayActualMain / dayPlanMain) * 100) : 0;
+    const dayExtraPct = dayPlanExtra > 0 ? Math.round((dayActualExtra / dayPlanExtra) * 100) : 0;
     const headerStats =
       slots.length > 0
-        ? `برنامه ${dayPlanMain}د | واقعی ${dayActualMain}د | استراحت ${dayActualRest}د | تحقق ${dayPct}%`
+        ? `اصلی: ${dayActualMain}د/${dayPlanMain}د (${dayPct}%) | ${extraColLabel}: ${dayActualExtra}د/${dayPlanExtra}د (${dayExtraPct}%) | استراحت: ${dayActualRest}د`
         : `بدون ثبت پلنر`;
 
     const lines: string[] = [`  • ${toShamsi(d)} (${d}) — ${headerStats}`];
@@ -2045,8 +2118,11 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
 
   const avgPlan = plannerActiveDays > 0 ? Math.round(totalPlanMain / plannerActiveDays) : 0;
   const avgActual = plannerActiveDays > 0 ? Math.round(totalActualMain / plannerActiveDays) : 0;
+  const avgPlanExtra = plannerActiveDays > 0 ? Math.round(totalPlanExtra / plannerActiveDays) : 0;
+  const avgActualExtra = plannerActiveDays > 0 ? Math.round(totalActualExtra / plannerActiveDays) : 0;
   const avgRest = plannerActiveDays > 0 ? Math.round(totalActualRest / plannerActiveDays) : 0;
   const monthPlanPct = totalPlanMain > 0 ? Math.round((totalActualMain / totalPlanMain) * 100) : 0;
+  const monthExtraPct = totalPlanExtra > 0 ? Math.round((totalActualExtra / totalPlanExtra) * 100) : 0;
 
   const totalDoneTasksCount = Array.from(doneTasksByDate.values()).reduce(
     (sum, arr) => sum + arr.length,
@@ -2085,9 +2161,10 @@ export function buildMonthlyAiArchive(jy: number, jm: number): string {
   const macroSection = [
     `=== خلاصه کلان ماه ${monthName} ===`,
     `بازه شمسی: ${toShamsiShort(monthStartGreg)} تا ${toShamsiShort(monthEndGreg)} (${monthStartGreg} تا ${monthEndGreg})`,
+    `ستون سوم پلنر ("${extraColLabel}"): ${extraColMeaning}`,
     `روزهای فعال کل: ${sortedActiveDates.length} روز از ${effectiveMonthDays} روز | روزهای دارای پلنر: ${plannerActiveDays} روز | تسک‌های تکمیل‌شده: ${totalDoneTasksCount}`,
-    `مطالعه در برابر استراحت (پلنر): جمع مطالعه واقعی ${totalActualMain}د از برنامه ${totalPlanMain}د (تحقق ${monthPlanPct}%) | جمع استراحت واقعی ${totalActualRest}د`,
-    `میانگین روزانه پلنر: مطالعه ${avgActual}د از ${avgPlan}د | استراحت ${avgRest}د${totalTimelineMin > 0 ? ` | جمع تایم‌لاین ثبت‌شده ${totalTimelineMin}د` : ""}`,
+    `مطالعه اصلی در برابر ${extraColLabel} و استراحت (پلنر): مطالعه اصلی ${totalActualMain}د از برنامه ${totalPlanMain}د (تحقق ${monthPlanPct}%) | ${extraColLabel} ${totalActualExtra}د از برنامه ${totalPlanExtra}د (تحقق ${monthExtraPct}%) | جمع استراحت واقعی ${totalActualRest}د`,
+    `میانگین روزانه پلنر: مطالعه اصلی ${avgActual}د/${avgPlan}د | ${extraColLabel} ${avgActualExtra}د/${avgPlanExtra}د | استراحت ${avgRest}د${totalTimelineMin > 0 ? ` | جمع تایم‌لاین ثبت‌شده ${totalTimelineMin}د` : ""}`,
     activityLines.length > 0 ? `جمع زمان فعالیت‌ها:\n${activityLines.join("\n")}` : "",
     tagLines.length > 0 ? `جمع زمان هشتگ‌ها:\n${tagLines.join("\n")}` : "",
     habitSummaryLines.length > 0 ? `پایبندی عادت‌ها در این ماه:\n${habitSummaryLines.join("\n")}` : "",
@@ -2888,6 +2965,7 @@ export function parseExternalAiPatchFromObject(
       const hasExistingActualData = existingDaySlots.some((s) =>
         Boolean(
           (s.actual_main || "").trim() ||
+            (s.actual_extra || "").trim() ||
             (s.actual_rest || "").trim() ||
             s.is_checked ||
             (s.elapsed_seconds || 0) > 0
@@ -2933,6 +3011,8 @@ export function parseExternalAiPatchFromObject(
           typeof s.entryId === "string" && s.entryId.trim() ? s.entryId.trim() : undefined;
         const time_slot = typeof s.time_slot === "string" ? s.time_slot.trim() : "";
         const plan_main = s.plan_main !== undefined && s.plan_main !== null ? String(s.plan_main) : "";
+        const hasPlanExtra = "plan_extra" in s && s.plan_extra !== undefined && s.plan_extra !== null;
+        const plan_extra = hasPlanExtra ? String(s.plan_extra) : "";
         const plan_rest = s.plan_rest !== undefined && s.plan_rest !== null ? String(s.plan_rest) : "";
         const subject = typeof s.subject === "string" ? s.subject.trim() : "";
         const task_id =
@@ -2944,6 +3024,8 @@ export function parseExternalAiPatchFromObject(
 
         const hasActualMain =
           "actual_main" in s && s.actual_main !== undefined && s.actual_main !== null;
+        const hasActualExtra =
+          "actual_extra" in s && s.actual_extra !== undefined && s.actual_extra !== null;
         const hasActualRest =
           "actual_rest" in s && s.actual_rest !== undefined && s.actual_rest !== null;
         const hasIsChecked = "is_checked" in s && typeof s.is_checked === "boolean";
@@ -2952,7 +3034,9 @@ export function parseExternalAiPatchFromObject(
           !time_slot &&
           !subject &&
           !plan_main &&
+          !plan_extra &&
           !hasActualMain &&
+          !hasActualExtra &&
           !hasActualRest &&
           !hasIsChecked
         ) {
@@ -2989,10 +3073,12 @@ export function parseExternalAiPatchFromObject(
           ...(entryId ? { entryId } : {}),
           time_slot: time_slot || "00:00 - 00:00",
           plan_main,
+          ...(hasPlanExtra ? { plan_extra } : {}),
           plan_rest,
           subject,
           ...(task_id !== undefined ? { task_id } : {}),
           ...(hasActualMain ? { actual_main: String(s.actual_main).trim() } : {}),
+          ...(hasActualExtra ? { actual_extra: String(s.actual_extra).trim() } : {}),
           ...(hasActualRest ? { actual_rest: String(s.actual_rest).trim() } : {}),
           ...(hasIsChecked ? { is_checked: s.is_checked } : {}),
         });
@@ -3073,12 +3159,15 @@ export function parseExternalAiPatchFromObject(
       if (!s || typeof s !== "object") continue;
       const time_slot = typeof s.time_slot === "string" ? s.time_slot.trim() : "";
       const plan_main = s.plan_main !== undefined && s.plan_main !== null ? String(s.plan_main) : "";
+      const hasPlanExtra = "plan_extra" in s && s.plan_extra !== undefined && s.plan_extra !== null;
+      const plan_extra = hasPlanExtra ? String(s.plan_extra) : "";
       const plan_rest = s.plan_rest !== undefined && s.plan_rest !== null ? String(s.plan_rest) : "";
       const subject = typeof s.subject === "string" ? s.subject.trim() : "";
-      if (!time_slot && !subject && !plan_main) continue;
+      if (!time_slot && !subject && !plan_main && !plan_extra) continue;
       slots.push({
         time_slot: time_slot || "00:00 - 00:00",
         plan_main,
+        ...(hasPlanExtra ? { plan_extra } : {}),
         plan_rest,
         subject,
         order: typeof s.order === "number" && Number.isFinite(s.order) ? s.order : i,
@@ -3087,6 +3176,10 @@ export function parseExternalAiPatchFromObject(
 
     const totalPlanMainMinutes = slots.reduce(
       (sum, s) => sum + parseMinutesValue(s.plan_main),
+      0
+    );
+    const totalPlanExtraMinutes = slots.reduce(
+      (sum, s) => sum + parseMinutesValue(s.plan_extra),
       0
     );
     const totalPlanRestMinutes = slots.reduce(
@@ -3108,6 +3201,10 @@ export function parseExternalAiPatchFromObject(
           name: comparisonPreset.name,
           totalPlanMainMinutes: comparisonPreset.slots.reduce(
             (sum, s) => sum + parseMinutesValue(s.plan_main),
+            0
+          ),
+          totalPlanExtraMinutes: comparisonPreset.slots.reduce(
+            (sum, s) => sum + parseMinutesValue(s.plan_extra),
             0
           ),
           totalPlanRestMinutes: comparisonPreset.slots.reduce(
@@ -3141,16 +3238,18 @@ export function parseExternalAiPatchFromObject(
       update_by_id: "ویرایش پریست مشخص",
     };
 
+    const extraLabelForPreview = AppSettingsService.get().plannerExtraColumnLabel;
     previewPlannerPreset = {
       item: presetObj,
       valid: isValid,
       ...(presetWarning ? { warning: presetWarning } : {}),
       totalPlanMainMinutes,
+      totalPlanExtraMinutes,
       totalPlanRestMinutes,
       targetPresetName: targetPreset?.name,
       currentPresetComparison,
       previewLabel: `${name} (${modeLabels[mode]})`,
-      previewDetail: `${toPersianDigits(slots.length)} پارت · جمع مطالعه ${toPersianDigits(totalPlanMainMinutes)}د · استراحت ${toPersianDigits(totalPlanRestMinutes)}د`,
+      previewDetail: `${toPersianDigits(slots.length)} پارت · مطالعه ${toPersianDigits(totalPlanMainMinutes)}د${totalPlanExtraMinutes > 0 ? ` · ${extraLabelForPreview} ${toPersianDigits(totalPlanExtraMinutes)}د` : ""} · استراحت ${toPersianDigits(totalPlanRestMinutes)}د`,
     };
   }
 
@@ -4060,10 +4159,12 @@ export async function applyExternalAiPatch(
       time_slot: s.time_slot || "00:00 - 00:00",
       is_checked: false,
       plan_main: s.plan_main || "",
+      plan_extra: s.plan_extra || "",
       plan_side: "",
       plan_rest: s.plan_rest || "",
       plan_music: "",
       actual_main: "",
+      actual_extra: "",
       actual_side: "",
       actual_rest: "",
       actual_music: "",
@@ -4168,10 +4269,12 @@ export async function applyExternalAiPatch(
           return {
             time_slot: slot.time_slot || "00:00 - 00:00",
             plan_main: slot.plan_main ?? "",
+            plan_extra: slot.plan_extra ?? "",
             plan_rest: slot.plan_rest ?? "",
             subject: slot.subject ?? "",
             is_checked: typeof slot.is_checked === "boolean" ? slot.is_checked : false,
             actual_main: slot.actual_main !== undefined ? slot.actual_main : "",
+            actual_extra: slot.actual_extra !== undefined ? slot.actual_extra : "",
             actual_rest: slot.actual_rest !== undefined ? slot.actual_rest : "",
             task_id: resolvedTaskId !== undefined ? resolvedTaskId : null,
             order: idx,
@@ -4212,10 +4315,12 @@ export async function applyExternalAiPatch(
           const updatePayload: Partial<PlannerEntry> = {
             time_slot: slot.time_slot || existingEntry.time_slot,
             plan_main: slot.plan_main ?? existingEntry.plan_main,
+            ...(slot.plan_extra !== undefined ? { plan_extra: slot.plan_extra } : {}),
             plan_rest: slot.plan_rest ?? existingEntry.plan_rest,
             subject: slot.subject ?? existingEntry.subject,
             ...(resolvedTaskId !== undefined ? { task_id: resolvedTaskId } : {}),
             ...(slot.actual_main !== undefined ? { actual_main: slot.actual_main } : {}),
+            ...(slot.actual_extra !== undefined ? { actual_extra: slot.actual_extra } : {}),
             ...(slot.actual_rest !== undefined ? { actual_rest: slot.actual_rest } : {}),
             ...(typeof slot.is_checked === "boolean" ? { is_checked: slot.is_checked } : {}),
           };
@@ -4225,9 +4330,11 @@ export async function applyExternalAiPatch(
           const created = PlannerStore.create(dateStr, {
             time_slot: slot.time_slot || "00:00 - 00:00",
             plan_main: slot.plan_main || "",
+            plan_extra: slot.plan_extra || "",
             plan_rest: slot.plan_rest || "",
             subject: slot.subject || "",
             ...(slot.actual_main !== undefined ? { actual_main: slot.actual_main } : {}),
+            ...(slot.actual_extra !== undefined ? { actual_extra: slot.actual_extra } : {}),
             ...(slot.actual_rest !== undefined ? { actual_rest: slot.actual_rest } : {}),
             ...(typeof slot.is_checked === "boolean" ? { is_checked: slot.is_checked } : {}),
           });

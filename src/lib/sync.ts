@@ -114,10 +114,12 @@ function isUntouchedPlannerTemplateRow(e: any): boolean {
   if (e.is_checked) return false;
   if (
     (e.plan_main || "").trim() ||
+    (e.plan_extra || "").trim() ||
     (e.plan_side || "").trim() ||
     (e.plan_rest || "").trim() ||
     (e.plan_music || "").trim() ||
     (e.actual_main || "").trim() ||
+    (e.actual_extra || "").trim() ||
     (e.actual_side || "").trim() ||
     (e.actual_rest || "").trim() ||
     (e.actual_music || "").trim() ||

@@ -183,10 +183,12 @@ export interface PlannerEntry {
   time_slot: string; // e.g. "07:30 - 09:00"
   is_checked: boolean;
   plan_main: string;
+  plan_extra?: string;
   plan_side?: string;
   plan_rest: string;
   plan_music?: string;
   actual_main: string;
+  actual_extra?: string;
   actual_side?: string;
   actual_rest: string;
   actual_music?: string;
@@ -1249,10 +1251,12 @@ export const PlannerStore = {
         time_slot: slot,
         is_checked: false,
         plan_main: "",
+        plan_extra: "",
         plan_side: "",
         plan_rest: "",
         plan_music: "",
         actual_main: "",
+        actual_extra: "",
         actual_side: "",
         actual_rest: "",
         actual_music: "",
@@ -1270,10 +1274,12 @@ export const PlannerStore = {
               time_slot: s.time_slot || "00:00 - 00:00",
               is_checked: false, // روز جدید همیشه غیرفعال و بدون تیک شروع می‌شود
               plan_main: s.plan_main || "",
+              plan_extra: s.plan_extra || "",
               plan_side: s.plan_side || "",
               plan_rest: s.plan_rest || "",
               plan_music: s.plan_music || "",
               actual_main: "", // روز جدید زمان واقعی ندارد
+              actual_extra: "",
               actual_side: "",
               actual_rest: "",
               actual_music: "",
@@ -1300,10 +1306,12 @@ export const PlannerStore = {
         const isUntouched = dayEntries.every(e => {
           const isCheckedEmpty = !e.is_checked;
           const isActualEmpty = !(e.actual_main || "").trim() && 
+                               !(e.actual_extra || "").trim() && 
                                !(e.actual_side || "").trim() && 
                                !(e.actual_rest || "").trim() && 
                                !(e.actual_music || "").trim();
           const isPlanEmpty = !(e.plan_main || "").trim() && 
+                             !(e.plan_extra || "").trim() && 
                              !(e.plan_side || "").trim() && 
                              !(e.plan_rest || "").trim() && 
                              !(e.plan_music || "").trim() &&
@@ -1322,6 +1330,7 @@ export const PlannerStore = {
               return (
                 entry.time_slot === slot.time_slot &&
                 (entry.plan_main || "") === slot.plan_main &&
+                (entry.plan_extra || "") === slot.plan_extra &&
                 (entry.plan_side || "") === slot.plan_side &&
                 (entry.plan_rest || "") === slot.plan_rest &&
                 (entry.plan_music || "") === slot.plan_music &&
@@ -1347,10 +1356,12 @@ export const PlannerStore = {
         time_slot: slot.time_slot,
         is_checked: slot.is_checked,
         plan_main: slot.plan_main,
+        plan_extra: slot.plan_extra,
         plan_side: slot.plan_side,
         plan_rest: slot.plan_rest,
         plan_music: slot.plan_music,
         actual_main: slot.actual_main,
+        actual_extra: slot.actual_extra,
         actual_side: slot.actual_side,
         actual_rest: slot.actual_rest,
         actual_music: slot.actual_music,
@@ -1393,10 +1404,12 @@ export const PlannerStore = {
       time_slot: data.time_slot || "00:00 - 00:00",
       is_checked: !!data.is_checked,
       plan_main: data.plan_main || "",
+      plan_extra: data.plan_extra || "",
       plan_side: data.plan_side || "",
       plan_rest: data.plan_rest || "",
       plan_music: data.plan_music || "",
       actual_main: data.actual_main || "",
+      actual_extra: data.actual_extra || "",
       actual_side: data.actual_side || "",
       actual_rest: data.actual_rest || "",
       actual_music: data.actual_music || "",
@@ -1442,10 +1455,12 @@ export const PlannerStore = {
       time_slot: data.time_slot || "00:00 - 00:00",
       is_checked: !!data.is_checked,
       plan_main: data.plan_main || "",
+      plan_extra: data.plan_extra || "",
       plan_side: data.plan_side || "",
       plan_rest: data.plan_rest || "",
       plan_music: data.plan_music || "",
       actual_main: data.actual_main || "",
+      actual_extra: data.actual_extra || "",
       actual_side: data.actual_side || "",
       actual_rest: data.actual_rest || "",
       actual_music: data.actual_music || "",
@@ -1553,10 +1568,12 @@ export const PlannerStore = {
       time_slot: slot.time_slot || "00:00 - 00:00",
       is_checked: !!slot.is_checked,
       plan_main: slot.plan_main || "",
+      plan_extra: slot.plan_extra || "",
       plan_side: slot.plan_side || "",
       plan_rest: slot.plan_rest || "",
       plan_music: slot.plan_music || "",
       actual_main: slot.actual_main || "",
+      actual_extra: slot.actual_extra || "",
       actual_side: slot.actual_side || "",
       actual_rest: slot.actual_rest || "",
       actual_music: slot.actual_music || "",
@@ -1602,6 +1619,7 @@ export const PlannerStore = {
       return dayEntries.every(e => {
         const isCheckedEmpty = !e.is_checked;
         const isActualEmpty = !(e.actual_main || "").trim() && 
+                             !(e.actual_extra || "").trim() && 
                              !(e.actual_side || "").trim() && 
                              !(e.actual_rest || "").trim() && 
                              !(e.actual_music || "").trim();
@@ -1636,6 +1654,7 @@ export const PlannerStore = {
         const isCheckedEmpty = !e.is_checked;
         const isActualEmpty =
           !(e.actual_main || "").trim() &&
+          !(e.actual_extra || "").trim() &&
           !(e.actual_side || "").trim() &&
           !(e.actual_rest || "").trim() &&
           !(e.actual_music || "").trim();
@@ -1712,10 +1731,12 @@ export interface PlannerPreset {
     time_slot: string;
     is_checked: boolean;
     plan_main: string;
+    plan_extra?: string;
     plan_side?: string;
     plan_rest: string;
     plan_music?: string;
     actual_main: string;
+    actual_extra?: string;
     actual_side?: string;
     actual_rest: string;
     actual_music?: string;
@@ -1740,10 +1761,12 @@ export const PlannerPresetStore = {
         time_slot: s.time_slot,
         is_checked: s.is_checked,
         plan_main: s.plan_main,
+        plan_extra: s.plan_extra || "",
         plan_side: s.plan_side,
         plan_rest: s.plan_rest,
         plan_music: s.plan_music || "",
         actual_main: s.actual_main,
+        actual_extra: s.actual_extra || "",
         actual_side: s.actual_side,
         actual_rest: s.actual_rest,
         actual_music: s.actual_music || "",
@@ -1774,10 +1797,12 @@ export const PlannerPresetStore = {
           time_slot: s.time_slot || "00:00 - 00:00",
           is_checked: Boolean(s.is_checked),
           plan_main: s.plan_main || "",
+          plan_extra: s.plan_extra || "",
           plan_side: s.plan_side || "",
           plan_rest: s.plan_rest || "",
           plan_music: s.plan_music || "",
           actual_main: s.actual_main || "",
+          actual_extra: s.actual_extra || "",
           actual_side: s.actual_side || "",
           actual_rest: s.actual_rest || "",
           actual_music: s.actual_music || "",

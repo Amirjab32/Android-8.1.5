@@ -4,12 +4,18 @@ import { markLocalModified } from "./store";
 export const APP_SETTINGS_KEY = "focusflow_app_settings";
 export const APP_SETTINGS_EVENT = "focusflow-app-settings-changed";
 
+export const DEFAULT_PLANNER_EXTRA_COLUMN_LABEL = "کار / مغازه";
+export const DEFAULT_PLANNER_EXTRA_COLUMN_MEANING =
+  "ساعات کار روزمره و امور شغلی مانند مغازه که نه مطالعه/تمرین اصلی و نه استراحت محسوب می‌شوند.";
+
 export interface AppSettings {
   hiddenMenuIds: MainNavId[];
   menuOrder: MainNavId[];
   defaultStartView: MainNavId;
   showPrayerBar: boolean;
   autoShowIntro: boolean;
+  plannerExtraColumnLabel: string;
+  plannerExtraColumnMeaning: string;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -18,6 +24,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultStartView: "tasks",
   showPrayerBar: true,
   autoShowIntro: true,
+  plannerExtraColumnLabel: DEFAULT_PLANNER_EXTRA_COLUMN_LABEL,
+  plannerExtraColumnMeaning: DEFAULT_PLANNER_EXTRA_COLUMN_MEANING,
 };
 
 function createDefaultAppSettings(): AppSettings {
@@ -73,12 +81,24 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
     ? candidateStart
     : fallbackStart;
 
+  const plannerExtraColumnLabel =
+    typeof obj.plannerExtraColumnLabel === "string" && obj.plannerExtraColumnLabel.trim().length > 0
+      ? obj.plannerExtraColumnLabel.trim()
+      : DEFAULT_PLANNER_EXTRA_COLUMN_LABEL;
+
+  const plannerExtraColumnMeaning =
+    typeof obj.plannerExtraColumnMeaning === "string" && obj.plannerExtraColumnMeaning.trim().length > 0
+      ? obj.plannerExtraColumnMeaning.trim()
+      : DEFAULT_PLANNER_EXTRA_COLUMN_MEANING;
+
   return {
     hiddenMenuIds: dedupedHidden,
     menuOrder,
     defaultStartView,
     showPrayerBar: obj.showPrayerBar !== false,
     autoShowIntro: obj.autoShowIntro !== false,
+    plannerExtraColumnLabel,
+    plannerExtraColumnMeaning,
   };
 }
 

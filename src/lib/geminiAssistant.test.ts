@@ -5,6 +5,7 @@ import {
   AI_PATCH_REF_TTL_MS,
   applyExternalAiPatch,
   buildExternalAiBriefing,
+  buildMonthlyAiArchive,
   extractAllPatchJsonCandidates,
   formatHabitCurrentShamsiMonthLine,
   getPersistedPatchRefMap,
@@ -12,6 +13,7 @@ import {
   parseExternalAiPatch,
   savePersistedPatchRefEntries,
 } from "./geminiAssistant";
+import { AppSettingsService } from "./appSettings";
 import {
   HabitGroupStore,
   HabitStore,
@@ -950,4 +952,246 @@ test("buildExternalAiBriefing prints 7-day slot history, elapsed_min/running, Ta
   // Section C elapsed_min and running flags
   assert.ok(briefing.includes("elapsed_min=25 | running=true"));
 });
+
+test("PlannerStore and PlannerPresetStore persist plan_extra/actual_extra across create, insertAt, replaceDayEntries, and untouched future refresh", () => {
+  resetStorage();
+  const today = getGregorianToday();
+  const futureDate = addDays(today, 4);
+
+  const preset = PlannerPresetStore.save("الگوی مغازه و درس", [
+    {
+      time_slot: "09:00 - 13:00",
+      is_checked: false,
+      plan_main: "",
+      plan_extra: "240",
+      plan_rest: "0",
+      actual_main: "",
+      actual_extra: "",
+      actual_rest: "",
+      subject: "مغازه صبح",
+      order: 0,
+    },
+  ]);
+  PlannerPresetStore.setActivePreset(preset.id);
+
+  // Future day generated from preset inherits plan_extra
+  const futureRows = PlannerStore.listByDate(futureDate);
+  assert.equal(futureRows.length, 1);
+  assert.equal(futureRows[0].plan_extra, "240");
+  assert.equal(futureRows[0].actual_extra, "");
+
+  // Update preset and verify untouched future day refreshes plan_extra while touched day stays preserved
+  PlannerPresetStore.update(preset.id, {
+    slots: [
+      {
+        time_slot: "09:00 - 14:00",
+        is_checked: false,
+        plan_main: "",
+        plan_extra: "300",
+        plan_rest: "0",
+        actual_main: "",
+        actual_extra: "",
+        actual_rest: "",
+        subject: "مغازه آپدیت‌شده",
+        order: 0,
+      },
+    ],
+  });
+  PlannerStore.refreshUntouchedFutureDays(today);
+  const refreshedFuture = PlannerStore.listByDate(futureDate);
+  assert.equal(refreshedFuture[0].plan_extra, "300");
+
+  // Touch today with create + insertAt + replaceDayEntries
+  const created = PlannerStore.create(today, {
+    time_slot: "08:00 - 09:00",
+    plan_extra: "60",
+    actual_extra: "55",
+    subject: "کار صبح",
+  });
+  assert.equal(created.plan_extra, "60");
+  assert.equal(created.actual_extra, "55");
+
+  const inserted = PlannerStore.insertAt(today, 0, {
+    time_slot: "07:00 - 08:00",
+    plan_extra: "45",
+    actual_extra: "40",
+    subject: "پارت قبلی",
+  });
+  assert.equal(inserted.plan_extra, "45");
+  assert.equal(inserted.actual_extra, "40");
+
+  // Putting actual_extra on future day protects it from clearUntouchedFutureDays
+  const protectedDate = addDays(today, 5);
+  PlannerStore.replaceDayEntries(protectedDate, [
+    {
+      time_slot: "10:00 - 12:00",
+      plan_extra: "120",
+      actual_extra: "90",
+      subject: "ثبت‌شده",
+    },
+  ]);
+  PlannerStore.clearUntouchedFutureDays(today);
+  const afterClear = PlannerStore.listByDate(protectedDate);
+  assert.equal(afterClear[0].actual_extra, "90");
+});
+
+test("buildExternalAiBriefing and buildMonthlyAiArchive separate custom third column label, meaning, and metrics from core study", () => {
+  resetStorage();
+  const today = getGregorianToday();
+  const yesterday = addDays(today, -1);
+  const [yy, ym] = yesterday.split("-").map(Number);
+  const [jy, jm] = gregorianToJalali(yy, ym, Number(yesterday.split("-")[2]));
+
+  AppSettingsService.update({
+    plannerExtraColumnLabel: "فروشگاه",
+    plannerExtraColumnMeaning: "ساعات حضور در فروشگاه خانوادگی خارج از برنامه درس",
+  });
+
+  PlannerStore.replaceDayEntries(yesterday, [
+    {
+      time_slot: "07:00 - 09:00",
+      plan_main: "120",
+      plan_extra: "",
+      plan_rest: "0",
+      actual_main: "90",
+      actual_extra: "",
+      actual_rest: "30",
+      subject: "ریاضی",
+    },
+    {
+      time_slot: "09:00 - 16:00",
+      plan_main: "",
+      plan_extra: "420",
+      plan_rest: "0",
+      actual_main: "",
+      actual_extra: "420",
+      actual_rest: "0",
+      subject: "فروشگاه",
+    },
+  ]);
+
+  const archive = buildMonthlyAiArchive(jy, jm);
+  assert.ok(archive.includes('ستون سوم پلنر ("فروشگاه"): ساعات حضور در فروشگاه خانوادگی خارج از برنامه درس'));
+  assert.ok(archive.includes("فروشگاه 420د از برنامه 420د (تحقق 100%)"));
+  assert.ok(archive.includes("اصلی: 90د/120د (75%) | فروشگاه: 420د/420د (100%) | استراحت: 30د"));
+  assert.ok(archive.includes("برنامه فروشگاه 420د"));
+  assert.ok(archive.includes("واقعی فروشگاه 420د"));
+
+  // Live slot today with running timer on extra-only lane (elapsed_seconds = 900 -> 15m extra)
+  const todayExtraSlot = PlannerStore.create(today, {
+    time_slot: "10:00 - 13:00",
+    plan_main: "",
+    plan_extra: "180",
+    plan_rest: "0",
+    subject: "شیفت امروز",
+  });
+  PlannerStore.update(todayExtraSlot.id, { elapsed_seconds: 900 });
+
+  const briefing = buildExternalAiBriefing();
+  assert.ok(briefing.includes('ستون سوم پلنر ("فروشگاه"): ساعات حضور در فروشگاه خانوادگی خارج از برنامه درس'));
+  assert.ok(briefing.includes("باید زمان برنامه‌ریزی را در فیلد اختیاری `plan_extra` بگذاری"));
+  assert.ok(briefing.includes("فیلدهای `actual_main`، `actual_extra`، `actual_rest`"));
+  assert.ok(briefing.includes("اصلی: 90د/120د (75%) | فروشگاه: 420د/420د (100%) | استراحت: 30د"));
+  assert.ok(briefing.includes("09:00-16:00 [فروشگاه: 420د/420د]"));
+  assert.ok(briefing.includes('plan_extra="180"'));
+  assert.ok(briefing.includes("فروشگاه: 15د/180د"));
+});
+
+test("focusflow_patch_v2 update_planner and update_planner_preset apply plan_extra and preserve omitted actual_extra", async () => {
+  resetStorage();
+  const today = getGregorianToday();
+  const tomorrow = addDays(today, 1);
+
+  const existingShopRow = PlannerStore.create(today, {
+    time_slot: "09:00 - 14:00",
+    plan_main: "",
+    plan_extra: "300",
+    plan_rest: "0",
+    actual_main: "",
+    actual_extra: "250",
+    actual_rest: "10",
+    subject: "مغازه",
+  });
+
+  const parsed = parseExternalAiPatch(
+    JSON.stringify({
+      format: "focusflow_patch_v2",
+      update_planner_preset: {
+        mode: "create_and_activate",
+        name: "الگوی جدید با ستون سوم",
+        activate: true,
+        slots: [
+          { time_slot: "07:00 - 08:30", plan_main: "90", plan_rest: "15", subject: "فیزیک" },
+          { time_slot: "09:00 - 13:00", plan_main: "", plan_extra: "240", plan_rest: "0", subject: "مغازه" },
+        ],
+      },
+      update_planner: [
+        {
+          date: today,
+          mode: "merge",
+          slots: [
+            {
+              entryId: existingShopRow.id,
+              time_slot: "09:00 - 15:00",
+              plan_main: "",
+              plan_extra: "360",
+              plan_rest: "0",
+              subject: "مغازه شیفت کامل",
+            },
+            {
+              time_slot: "18:00 - 20:00",
+              plan_main: "",
+              plan_extra: "120",
+              plan_rest: "0",
+              actual_extra: "110",
+              subject: "کمک به کار",
+            },
+          ],
+        },
+        {
+          date: tomorrow,
+          mode: "replace_day",
+          slots: [
+            {
+              time_slot: "10:00 - 14:00",
+              plan_main: "",
+              plan_extra: "240",
+              plan_rest: "0",
+              subject: "فروشگاه فردا",
+            },
+          ],
+        },
+      ],
+    })
+  );
+
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.preview.plannerPreset?.totalPlanMainMinutes, 90);
+  assert.equal(parsed.preview.plannerPreset?.totalPlanExtraMinutes, 240);
+
+  const applied = await applyExternalAiPatch(parsed.patch!);
+  assert.equal(applied.plannerPresetUpdated, true);
+  assert.equal(applied.plannerSlotsUpdated, 3);
+
+  const activePreset = PlannerPresetStore.list().find((p) => p.name === "الگوی جدید با ستون سوم");
+  assert.ok(activePreset);
+  assert.equal(activePreset!.slots[1].plan_extra, "240");
+
+  const todayAfter = PlannerStore.listByDate(today);
+  const editedRow = todayAfter.find((s) => s.id === existingShopRow.id);
+  assert.ok(editedRow);
+  assert.equal(editedRow!.plan_extra, "360");
+  assert.equal(editedRow!.actual_extra, "250"); // Preserved when omitted in merge
+
+  const addedRow = todayAfter.find((s) => s.subject === "کمک به کار");
+  assert.ok(addedRow);
+  assert.equal(addedRow!.plan_extra, "120");
+  assert.equal(addedRow!.actual_extra, "110");
+
+  const tomorrowAfter = PlannerStore.listByDate(tomorrow);
+  assert.equal(tomorrowAfter.length, 1);
+  assert.equal(tomorrowAfter[0].plan_extra, "240");
+  assert.equal(tomorrowAfter[0].actual_extra, "");
+});
+
 

@@ -45,8 +45,10 @@ import {
   hasTimeSlotEnded,
   isSlotCurrentTime,
   toLocalIsoDate,
-  computeMissedRestPatch
+  computeMissedRestPatch,
+  resolvePlannerTimerLane
 } from "@/lib/plannerTimer";
+import { APP_SETTINGS_EVENT, AppSettingsService } from "@/lib/appSettings";
 import { syncManager, isEffectivelyEmptyForSync } from "@/lib/sync";
 import PlannerLinkModal from "@/components/planner/PlannerLinkModal";
 import { 
@@ -145,10 +147,12 @@ function arePlannerEntriesEqual(a: PlannerEntry[], b: PlannerEntry[]): boolean {
       x.time_slot !== y.time_slot ||
       x.is_checked !== y.is_checked ||
       x.plan_main !== y.plan_main ||
+      (x.plan_extra || "") !== (y.plan_extra || "") ||
       x.plan_side !== y.plan_side ||
       x.plan_rest !== y.plan_rest ||
       (x.plan_music || "") !== (y.plan_music || "") ||
       x.actual_main !== y.actual_main ||
+      (x.actual_extra || "") !== (y.actual_extra || "") ||
       x.actual_side !== y.actual_side ||
       x.actual_rest !== y.actual_rest ||
       (x.actual_music || "") !== (y.actual_music || "") ||
@@ -176,6 +180,9 @@ export default function PlannerView() {
   const [entries, setEntries] = useState<PlannerEntry[]>([]);
   const [activities, setActivities] = useState<RecurringActivity[]>([]);
   const [presets, setPresets] = useState<PlannerPreset[]>([]);
+  const [extraColLabel, setExtraColLabel] = useState<string>(
+    () => AppSettingsService.get().plannerExtraColumnLabel
+  );
   const [tasks, setTasks] = useState<Task[]>(() => TaskStore.list());
   const tasksById = useMemo(() => {
     const map = new Map<string, Task>();
@@ -272,6 +279,11 @@ export default function PlannerView() {
 
       const nextTimer = PlannerTimerService.getActiveTimer();
       setActiveTimer((prev) => (JSON.stringify(prev) === JSON.stringify(nextTimer) ? prev : nextTimer));
+
+      setExtraColLabel(AppSettingsService.get().plannerExtraColumnLabel);
+    };
+    const handleAppSettingsChanged = () => {
+      setExtraColLabel(AppSettingsService.get().plannerExtraColumnLabel);
     };
     const handleTasksChanged = () => {
       const nextTasks = TaskStore.list();
@@ -290,6 +302,7 @@ export default function PlannerView() {
 
     window.addEventListener("focusflow-data-changed", handleDataChanged);
     window.addEventListener("focusflow-db-synced", handleDataChanged);
+    window.addEventListener(APP_SETTINGS_EVENT, handleAppSettingsChanged);
     window.addEventListener("tasks-updated", handleTasksChanged);
     window.addEventListener("focusflow-planner-presets-changed", handleDataChanged);
     window.addEventListener("focusflow-planner-timer-change", handleTimerChange);
@@ -298,6 +311,7 @@ export default function PlannerView() {
     return () => {
       window.removeEventListener("focusflow-data-changed", handleDataChanged);
       window.removeEventListener("focusflow-db-synced", handleDataChanged);
+      window.removeEventListener(APP_SETTINGS_EVENT, handleAppSettingsChanged);
       window.removeEventListener("tasks-updated", handleTasksChanged);
       window.removeEventListener("focusflow-planner-presets-changed", handleDataChanged);
       window.removeEventListener("focusflow-planner-timer-change", handleTimerChange);
@@ -453,9 +467,9 @@ export default function PlannerView() {
   // فوکوس دقیق و انتخاب متن هر سلول جدول برنامه‌ریزی
   const focusCell = useCallback((targetRow: number, targetCol: number) => {
     if (targetRow < 0 || targetRow >= entries.length) return;
-    const clampedCol = Math.max(0, Math.min(5, targetCol));
+    const clampedCol = Math.max(0, Math.min(7, targetCol));
 
-    if (clampedCol === 5) {
+    if (clampedCol === 7) {
       const entry = entries[targetRow];
       if (entry) {
         setFocusedSubjectId(entry.id);
@@ -464,7 +478,7 @@ export default function PlannerView() {
       }
       setTimeout(() => {
         const input = document.querySelector<HTMLInputElement>(
-          `input[data-row="${targetRow}"][data-col="5"]`
+          `input[data-row="${targetRow}"][data-col="7"]`
         );
         if (input) {
           input.focus();
@@ -516,7 +530,7 @@ export default function PlannerView() {
     // کلید اینتر: حرکت به سطر بعد در همان ستون (مشابه اکسل)، یا ساخت سطر جدید در صورت رسیدن به انتهای جدول
     if (e.key === "Enter") {
       e.preventDefault();
-      if (colIndex === 5) {
+      if (colIndex === 7) {
         setActiveSubjectDropdown(null);
         setSelectedActivityForTags(null);
       }
@@ -536,10 +550,10 @@ export default function PlannerView() {
         if (colIndex > 0) {
           focusCell(rowIndex, colIndex - 1);
         } else if (rowIndex > 0) {
-          focusCell(rowIndex - 1, 5);
+          focusCell(rowIndex - 1, 7);
         }
       } else {
-        if (colIndex < 5) {
+        if (colIndex < 7) {
           focusCell(rowIndex, colIndex + 1);
         } else if (rowIndex < entries.length - 1) {
           focusCell(rowIndex + 1, 0);
@@ -584,19 +598,19 @@ export default function PlannerView() {
       return;
     }
 
-    // فلش چپ: در جدول راست‌به‌چپ، جهت حرکت به سمت چپ (ستون بعدی: ۰ تا ۵)
+    // فلش چپ: در جدول راست‌به‌چپ، جهت حرکت به سمت چپ (ستون بعدی: ۰ تا ۷)
     if (e.key === "ArrowLeft") {
       const shouldMove = !isInput || isCtrl || isAllSelected || isAtEnd || valLength === 0;
       if (shouldMove) {
         e.preventDefault();
-        if (colIndex < 5) {
+        if (colIndex < 7) {
           focusCell(rowIndex, colIndex + 1);
         }
       }
       return;
     }
 
-    // فلش راست: در جدول راست‌به‌چپ، جهت حرکت به سمت راست (ستون قبلی: ۵ تا ۰)
+    // فلش راست: در جدول راست‌به‌چپ، جهت حرکت به سمت راست (ستون قبلی: ۷ تا ۰)
     if (e.key === "ArrowRight") {
       const shouldMove = !isInput || isCtrl || isAllSelected || isAtStart || valLength === 0;
       if (shouldMove) {
@@ -617,28 +631,32 @@ export default function PlannerView() {
     const updatedData: Partial<PlannerEntry> = { [field]: value };
 
     // اگر یکی از فیلدهای برنامه‌ریزی ویرایش شد:
-    if (["plan_main", "plan_rest"].includes(field)) {
+    if (["plan_main", "plan_extra", "plan_rest"].includes(field)) {
       const pm = parseMinutesValue(field === "plan_main" ? value : entry.plan_main);
+      const pe = parseMinutesValue(field === "plan_extra" ? value : entry.plan_extra);
       const pr = parseMinutesValue(field === "plan_rest" ? value : entry.plan_rest, true);
-      const plannedSum = pm + pr;
+      const plannedSum = pm + pe + pr;
 
       const am = parseMinutesValue(entry.actual_main);
+      const ae = parseMinutesValue(entry.actual_extra);
 
       if (plannedSum > 0) {
-        const balancedRest = Math.max(0, plannedSum - am);
+        const balancedRest = Math.max(0, plannedSum - (am + ae));
         updatedData.actual_rest = balancedRest > 0 ? balancedRest.toString() : "0";
       }
-    } else if (field === "actual_main") {
-      // اگر فیلد اصلی واقعی ویرایش شد:
+    } else if (field === "actual_main" || field === "actual_extra") {
+      // اگر فیلد اصلی یا ستون سوم واقعی ویرایش شد:
       const pm = parseMinutesValue(entry.plan_main);
+      const pe = parseMinutesValue(entry.plan_extra);
       const pr = parseMinutesValue(entry.plan_rest, true);
-      const plannedSum = pm + pr;
+      const plannedSum = pm + pe + pr;
       const slotDur = parseTimeSlotDuration(entry.time_slot);
       const targetSpan = plannedSum > 0 ? plannedSum : slotDur;
 
       if (targetSpan > 0) {
-        const am = parseMinutesValue(value);
-        const balancedRest = Math.max(0, targetSpan - am);
+        const am = parseMinutesValue(field === "actual_main" ? value : entry.actual_main);
+        const ae = parseMinutesValue(field === "actual_extra" ? value : entry.actual_extra);
+        const balancedRest = Math.max(0, targetSpan - (am + ae));
         updatedData.actual_rest = balancedRest > 0 ? balancedRest.toString() : "0";
       }
     }
@@ -685,10 +703,18 @@ export default function PlannerView() {
       if (active) {
         PlannerTimerService.stopTimer(active.entryId);
       }
-      // ملاک محاسبه درصد: زمان برنامه اصلی (اصلی ب)؛ اگر خالی بود طول کل بازه
+      // ملاک محاسبه درصد: زمان برنامه اصلی؛ در نبود اصلی، زمان ستون سوم؛ اگر هر دو خالی بود طول کل بازه
       const planMainMins = parseMinutesValue(entry.plan_main);
+      const planExtraMins = parseMinutesValue(entry.plan_extra);
       const slotDur = parseTimeSlotDuration(entry.time_slot);
-      const targetDuration = planMainMins > 0 ? planMainMins : (slotDur > 0 ? slotDur : 60);
+      const targetDuration =
+        planMainMins > 0
+          ? planMainMins
+          : planExtraMins > 0
+            ? planExtraMins
+            : slotDur > 0
+              ? slotDur
+              : 60;
 
       PlannerTimerService.startTimer(entry, targetDuration);
       setEntries(PlannerStore.listByDate(currentDate));
@@ -727,10 +753,12 @@ export default function PlannerView() {
       subject: "",
       is_checked: false,
       plan_main: "",
+      plan_extra: "",
       plan_side: "",
       plan_rest: "",
       plan_music: "",
       actual_main: "",
+      actual_extra: "",
       actual_side: "",
       actual_rest: "",
       actual_music: ""
@@ -747,10 +775,12 @@ export default function PlannerView() {
       subject: "",
       is_checked: false,
       plan_main: "",
+      plan_extra: "",
       plan_side: "",
       plan_rest: "",
       plan_music: "",
       actual_main: "",
+      actual_extra: "",
       actual_side: "",
       actual_rest: "",
       actual_music: ""
@@ -788,10 +818,12 @@ export default function PlannerView() {
         const u = PlannerStore.update(e.id, {
           is_checked: false,
           plan_main: "",
+          plan_extra: "",
           plan_side: "",
           plan_rest: "",
           plan_music: "",
           actual_main: "",
+          actual_extra: "",
           actual_side: "",
           actual_rest: "",
           actual_music: "",
@@ -832,10 +864,12 @@ export default function PlannerView() {
       time_slot: e.time_slot,
       is_checked: false,
       plan_main: e.plan_main,
+      plan_extra: e.plan_extra || "",
       plan_side: e.plan_side,
       plan_rest: e.plan_rest,
       plan_music: e.plan_music || "",
       actual_main: "",
+      actual_extra: "",
       actual_side: "",
       actual_rest: "",
       actual_music: "",
@@ -858,6 +892,7 @@ export default function PlannerView() {
         ...slot,
         is_checked: false,
         actual_main: "",
+        actual_extra: "",
         actual_side: "",
         actual_rest: "",
         actual_music: "",
@@ -908,10 +943,12 @@ export default function PlannerView() {
         time_slot: slot.time_slot || "00:00 - 00:00",
         is_checked: false,
         plan_main: slot.plan_main || "",
+        plan_extra: slot.plan_extra || "",
         plan_side: slot.plan_side || "",
         plan_rest: slot.plan_rest || "",
         plan_music: slot.plan_music || "",
         actual_main: "",
+        actual_extra: "",
         actual_side: "",
         actual_rest: "",
         actual_music: "",
@@ -975,16 +1012,20 @@ export default function PlannerView() {
     });
   };
 
-  // محاسبه خلاصه آمارهای روز جاری
+  // محاسبه خلاصه آمارهای روز جاری با تفکیک مطالعه اصلی و ستون سوم
   const totals = useMemo(() => {
     return entries.reduce((acc, entry) => {
       const pm = parseMinutesValue(entry.plan_main);
+      const pe = parseMinutesValue(entry.plan_extra);
       const pr = parseMinutesValue(entry.plan_rest, true);
       const am = parseMinutesValue(entry.actual_main);
+      const ae = parseMinutesValue(entry.actual_extra);
       const ar = parseMinutesValue(entry.actual_rest, true);
 
       acc.planStudy += pm;
       acc.actualStudy += am;
+      acc.planExtra += pe;
+      acc.actualExtra += ae;
       acc.planRest += pr;
       acc.actualRest += ar;
 
@@ -994,6 +1035,8 @@ export default function PlannerView() {
     }, { 
       planStudy: 0, 
       actualStudy: 0, 
+      planExtra: 0,
+      actualExtra: 0,
       planRest: 0, 
       actualRest: 0,
       checkedCount: 0 
@@ -1004,17 +1047,27 @@ export default function PlannerView() {
     ? Math.min(100, Math.round((totals.actualStudy / totals.planStudy) * 100)) 
     : 0;
 
+  const extraAchievementRate = totals.planExtra > 0
+    ? Math.min(100, Math.round((totals.actualExtra / totals.planExtra) * 100))
+    : 0;
+
+  const combinedUsefulPlan = totals.planStudy + totals.planExtra;
+  const combinedUsefulActual = totals.actualStudy + totals.actualExtra;
+  const combinedAchievementRate = combinedUsefulPlan > 0
+    ? Math.min(100, Math.round((combinedUsefulActual / combinedUsefulPlan) * 100))
+    : 0;
+
   const totalCompletedRate = entries.length > 0
     ? Math.round((totals.checkedCount / entries.length) * 100)
     : 0;
 
-  // نقشه پیش‌محاسبه درصد تحقق روزانه برای درج زیر روزهای تقویم جلالی
+  // نقشه پیش‌محاسبه درصد تحقق روزانه (بر پایه جمع کار مفید اصلی + ستون سوم) برای درج زیر روزهای تقویم جلالی
   const adherenceMap = useMemo(() => {
     const allEntries = getAllPlannerEntriesRaw();
     const map: Record<string, { plan: number; actual: number }> = {};
     allEntries.forEach(entry => {
-      const pm = parseMinutesValue(entry.plan_main);
-      const am = parseMinutesValue(entry.actual_main);
+      const pm = parseMinutesValue(entry.plan_main) + parseMinutesValue(entry.plan_extra);
+      const am = parseMinutesValue(entry.actual_main) + parseMinutesValue(entry.actual_extra);
       
       if (!map[entry.date]) {
         map[entry.date] = { plan: 0, actual: 0 };
@@ -1148,9 +1201,9 @@ export default function PlannerView() {
             transition={{ duration: 0.15 }}
             className="space-y-5"
           >
-            {/* نوار شاخص‌های کلیدی یکپارچه (معماری مینیمال بدون کارت‌های تکراری) */}
+            {/* نوار شاخص‌های کلیدی یکپارچه با تفکیک مطالعه اصلی و ستون سوم */}
             <div
-              className="grid grid-cols-2 lg:grid-cols-4 rounded-2xl border overflow-hidden"
+              className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 rounded-2xl border overflow-hidden"
               style={{
                 borderColor: hairline,
                 backgroundColor: elevatedSurface,
@@ -1163,8 +1216,11 @@ export default function PlannerView() {
                 className="relative px-4 py-3.5 border-b lg:border-b-0 border-l"
                 style={{ borderColor: hairline }}
               >
-                <div className="text-[11px] font-medium" style={{ color: fgMuted }}>
-                  مطالعه اصلی
+                <div className="flex items-center justify-between gap-1 text-[11px] font-medium" style={{ color: fgMuted }}>
+                  <span>مطالعه اصلی</span>
+                  <span className="font-mono tabular-nums text-indigo-400 font-semibold">
+                    {toPersianDigits(studyAchievementRate)}٪
+                  </span>
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
                   <span className="text-xl font-bold text-indigo-400">
@@ -1177,13 +1233,39 @@ export default function PlannerView() {
                 <div className="absolute bottom-0 right-0 left-0 h-[2px]" style={{ backgroundColor: subtleSurface }}>
                   <div
                     className="h-full bg-indigo-500 transition-all duration-300"
-                    style={{ width: `${Math.min(100, (totals.actualStudy / (totals.planStudy || 1)) * 100)}%` }}
+                    style={{ width: `${totals.planStudy > 0 ? Math.min(100, (totals.actualStudy / totals.planStudy) * 100) : 0}%` }}
                   />
                 </div>
               </div>
 
               <div
-                className="relative px-4 py-3.5 border-b lg:border-b-0 lg:border-l"
+                className="relative px-4 py-3.5 border-b lg:border-b-0 md:border-l"
+                style={{ borderColor: hairline }}
+              >
+                <div className="flex items-center justify-between gap-1 text-[11px] font-medium" style={{ color: fgMuted }}>
+                  <span className="truncate">{extraColLabel}</span>
+                  <span className="font-mono tabular-nums text-sky-400 font-semibold">
+                    {toPersianDigits(extraAchievementRate)}٪
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span className="text-xl font-bold text-sky-400">
+                    {toPersianDigits(totals.actualExtra)}
+                  </span>
+                  <span className="text-[11px]" style={{ color: fgMuted }}>
+                    از {toPersianDigits(totals.planExtra)} دقیقه
+                  </span>
+                </div>
+                <div className="absolute bottom-0 right-0 left-0 h-[2px]" style={{ backgroundColor: subtleSurface }}>
+                  <div
+                    className="h-full bg-sky-500 transition-all duration-300"
+                    style={{ width: `${totals.planExtra > 0 ? Math.min(100, (totals.actualExtra / totals.planExtra) * 100) : 0}%` }}
+                  />
+                </div>
+              </div>
+
+              <div
+                className="relative px-4 py-3.5 border-b lg:border-b-0 border-l md:border-l-0 lg:border-l"
                 style={{ borderColor: hairline }}
               >
                 <div className="text-[11px] font-medium" style={{ color: fgMuted }}>
@@ -1200,35 +1282,37 @@ export default function PlannerView() {
                 <div className="absolute bottom-0 right-0 left-0 h-[2px]" style={{ backgroundColor: subtleSurface }}>
                   <div
                     className="h-full bg-emerald-500 transition-all duration-300"
-                    style={{ width: `${Math.min(100, (totals.actualRest / (totals.planRest || 1)) * 100)}%` }}
+                    style={{ width: `${totals.planRest > 0 ? Math.min(100, (totals.actualRest / totals.planRest) * 100) : 0}%` }}
                   />
                 </div>
               </div>
 
               <div
-                className="relative px-4 py-3.5 border-l"
+                className="relative px-4 py-3.5 border-b md:border-b-0 md:border-l"
                 style={{ borderColor: hairline }}
               >
                 <div className="text-[11px] font-medium" style={{ color: fgMuted }}>
                   تحقق هدف
                 </div>
-                <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
+                <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums flex-wrap">
                   <span className="text-xl font-bold text-amber-400">
                     {toPersianDigits(studyAchievementRate)}٪
                   </span>
                   <span className="text-[11px]" style={{ color: fgMuted }}>
-                    عملکرد امروز
+                    {totals.planExtra > 0
+                      ? `اصلی · کل مفید ${toPersianDigits(combinedAchievementRate)}٪`
+                      : "عملکرد مطالعه"}
                   </span>
                 </div>
                 <div className="absolute bottom-0 right-0 left-0 h-[2px]" style={{ backgroundColor: subtleSurface }}>
                   <div
                     className="h-full bg-amber-500 transition-all duration-300"
-                    style={{ width: `${studyAchievementRate}%` }}
+                    style={{ width: `${totals.planExtra > 0 ? combinedAchievementRate : studyAchievementRate}%` }}
                   />
                 </div>
               </div>
 
-              <div className="relative px-4 py-3.5">
+              <div className="relative px-4 py-3.5 col-span-2 md:col-span-1">
                 <div className="text-[11px] font-medium" style={{ color: fgMuted }}>
                   بازه‌های کامل‌شده
                 </div>
@@ -1261,7 +1345,7 @@ export default function PlannerView() {
               }}
             >
               <div className="overflow-x-auto">
-                <table className="w-full text-right border-collapse min-w-[756px]">
+                <table className="w-full text-right border-collapse min-w-[896px]">
                   <thead>
                     <tr
                       className="border-b text-[11px] font-semibold select-none"
@@ -1273,11 +1357,25 @@ export default function PlannerView() {
                       <th className="py-3 px-1.5 text-center border-x text-indigo-400/90" style={{ borderColor: hairline, width: 70 }}>
                         برنامه · اصلی
                       </th>
+                      <th
+                        className="py-3 px-1.5 text-center border-l text-sky-400/90 max-w-[92px] truncate"
+                        style={{ borderColor: hairline, width: 76 }}
+                        title={`برنامه · ${extraColLabel}`}
+                      >
+                        برنامه · {extraColLabel}
+                      </th>
                       <th className="py-3 px-1.5 text-center border-l text-emerald-400/80" style={{ borderColor: hairline, width: 70 }}>
                         برنامه · استراحت
                       </th>
                       <th className="py-3 px-1.5 text-center border-l text-amber-400/90" style={{ borderColor: hairline, width: 70 }}>
                         واقعی · اصلی
+                      </th>
+                      <th
+                        className="py-3 px-1.5 text-center border-l text-sky-400 max-w-[92px] truncate"
+                        style={{ borderColor: hairline, width: 76 }}
+                        title={`واقعی · ${extraColLabel}`}
+                      >
+                        واقعی · {extraColLabel}
                       </th>
                       <th className="py-3 px-1.5 text-center border-l text-emerald-400/90" style={{ borderColor: hairline, width: 70 }}>
                         واقعی · استراحت
@@ -1314,24 +1412,41 @@ export default function PlannerView() {
                     }}
                   >
                     {entries.map((entry, rowIndex) => {
-                      // محاسبه دقیق تداخل زمانی
+                      // محاسبه دقیق تداخل زمانی با احتساب ستون سوم
                       const slotDur = parseTimeSlotDuration(entry.time_slot);
-                      const plannedSum = parseMinutesValue(entry.plan_main) + parseMinutesValue(entry.plan_rest, true);
-                      const actualSum = parseMinutesValue(entry.actual_main) + parseMinutesValue(entry.actual_rest, true);
+                      const plannedSum =
+                        parseMinutesValue(entry.plan_main) +
+                        parseMinutesValue(entry.plan_extra) +
+                        parseMinutesValue(entry.plan_rest, true);
+                      const actualSum =
+                        parseMinutesValue(entry.actual_main) +
+                        parseMinutesValue(entry.actual_extra) +
+                        parseMinutesValue(entry.actual_rest, true);
 
                       const isTimerRunningThis = activeTimer?.entryId === entry.id;
                       const planMainMinutes = parseMinutesValue(entry.plan_main);
+                      const planExtraMinutes = parseMinutesValue(entry.plan_extra);
+                      const rowLane =
+                        isTimerRunningThis && activeTimer?.targetLane
+                          ? activeTimer.targetLane
+                          : resolvePlannerTimerLane(entry);
 
-                      // ملاک درصدگیری: اگر تایمر فعال است از زمان هدف تایمر؛ در غیر این صورت زمان درس اصلی؛ اگر خالی بود طول کل بازه
+                      // ملاک درصدگیری: اگر تایمر فعال است از زمان هدف تایمر؛ در غیر این صورت درس اصلی؛ در نبود اصلی، ستون سوم؛ وگرنه طول بازه
                       const targetDurationMins = (isTimerRunningThis && activeTimer?.targetDurationMinutes)
                         ? activeTimer.targetDurationMinutes
-                        : (planMainMinutes > 0 ? planMainMinutes : (slotDur > 0 ? slotDur : 60));
+                        : (planMainMinutes > 0
+                            ? planMainMinutes
+                            : planExtraMinutes > 0
+                              ? planExtraMinutes
+                              : (slotDur > 0 ? slotDur : 60));
 
                       const effectiveThreshold = entry.custom_threshold ?? globalThreshold;
 
-                      // محاسبه دقیق کل ثانیه‌های کارکرد با احتساب ثانیه‌های دقیق ذخیره‌شده
-                      const actualMainMinutes = parseMinutesValue(entry.actual_main);
-                      let totalWorkedSeconds = Math.max(actualMainMinutes * 60, entry.elapsed_seconds || 0);
+                      // محاسبه دقیق کل ثانیه‌های کارکرد بر اساس مسیر اصلی یا ستون سوم
+                      const laneActualMinutes = parseMinutesValue(
+                        rowLane === "extra" ? entry.actual_extra : entry.actual_main
+                      );
+                      let totalWorkedSeconds = Math.max(laneActualMinutes * 60, entry.elapsed_seconds || 0);
 
                       if (isTimerRunningThis && activeTimer) {
                         const elapsedNow = Math.floor((Date.now() - activeTimer.startedAt) / 1000);
@@ -1510,14 +1625,30 @@ export default function PlannerView() {
                             />
                           </td>
 
-                          {/* استراحت برنامه‌ریزی‌شده */}
-                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 70 }}>
+                          {/* ستون سوم برنامه‌ریزی‌شده */}
+                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 76 }}>
                             <input
                               type="text"
                               dir="ltr"
                               data-row={rowIndex}
                               data-col={2}
                               onKeyDown={(e) => handleKeyDown(e, rowIndex, 2)}
+                              onFocus={(e) => e.target.select()}
+                              value={entry.plan_extra || ""}
+                              onChange={(e) => handleCellChange(entry.id, "plan_extra", e.target.value)}
+                              placeholder="—"
+                              className="w-full bg-transparent border-0 py-1 text-[12.5px] font-mono tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-sky-500/70 rounded-lg text-sky-400 font-semibold transition-colors placeholder:opacity-35"
+                            />
+                          </td>
+
+                          {/* استراحت برنامه‌ریزی‌شده */}
+                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 70 }}>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              data-row={rowIndex}
+                              data-col={3}
+                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 3)}
                               onFocus={(e) => e.target.select()}
                               value={entry.plan_rest}
                               onChange={(e) => handleCellChange(entry.id, "plan_rest", e.target.value)}
@@ -1532,13 +1663,29 @@ export default function PlannerView() {
                               type="text"
                               dir="ltr"
                               data-row={rowIndex}
-                              data-col={3}
-                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 3)}
+                              data-col={4}
+                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 4)}
                               onFocus={(e) => e.target.select()}
                               value={entry.actual_main}
                               onChange={(e) => handleCellChange(entry.id, "actual_main", e.target.value)}
                               placeholder="—"
                               className="w-full bg-transparent border-0 py-1 text-[12.5px] font-mono tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-amber-500/70 rounded-lg text-amber-400 font-semibold transition-colors placeholder:opacity-35"
+                            />
+                          </td>
+
+                          {/* تایم واقعی ستون سوم */}
+                          <td className="py-2 px-1 border-l" style={{ borderColor: hairline, width: 76 }}>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              data-row={rowIndex}
+                              data-col={5}
+                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 5)}
+                              onFocus={(e) => e.target.select()}
+                              value={entry.actual_extra || ""}
+                              onChange={(e) => handleCellChange(entry.id, "actual_extra", e.target.value)}
+                              placeholder="—"
+                              className="w-full bg-transparent border-0 py-1 text-[12.5px] font-mono tabular-nums text-center focus:outline-none focus:ring-1 focus:ring-sky-500/70 rounded-lg text-sky-400 font-semibold transition-colors placeholder:opacity-35"
                             />
                           </td>
 
@@ -1548,8 +1695,8 @@ export default function PlannerView() {
                               type="text"
                               dir="ltr"
                               data-row={rowIndex}
-                              data-col={4}
-                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 4)}
+                              data-col={6}
+                              onKeyDown={(e) => handleKeyDown(e, rowIndex, 6)}
                               onFocus={(e) => e.target.select()}
                               value={entry.actual_rest}
                               onChange={(e) => handleCellChange(entry.id, "actual_rest", e.target.value)}
@@ -1567,8 +1714,8 @@ export default function PlannerView() {
                                     type="text"
                                     autoFocus
                                     data-row={rowIndex}
-                                    data-col={5}
-                                    onKeyDown={(e) => handleKeyDown(e, rowIndex, 5)}
+                                    data-col={7}
+                                    onKeyDown={(e) => handleKeyDown(e, rowIndex, 7)}
                                     value={entry.subject}
                                     onChange={(e) => handleCellChange(entry.id, "subject", e.target.value)}
                                     onFocus={(e) => {
@@ -1594,8 +1741,8 @@ export default function PlannerView() {
                                       <div
                                         tabIndex={0}
                                         data-row={rowIndex}
-                                        data-col={5}
-                                        onKeyDown={(e) => handleKeyDown(e, rowIndex, 5)}
+                                        data-col={7}
+                                        onKeyDown={(e) => handleKeyDown(e, rowIndex, 7)}
                                         onFocus={() => {
                                           setFocusedSubjectId(entry.id);
                                           setActiveSubjectDropdown(entry.id);
@@ -2240,7 +2387,7 @@ export default function PlannerView() {
             transition={{ duration: 0.15 }}
             className="space-y-6"
           >
-            <AnalyticsSection adherenceMap={adherenceMap} />
+            <AnalyticsSection adherenceMap={adherenceMap} extraColLabel={extraColLabel} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -2369,7 +2516,13 @@ function formatDuration(secs: number): string {
 }
 
 // کامپوننت اختصاصی برای آمار و راندمان پیشرفته ترکیبی پلنر و تسک‌های کانبان
-function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, number> }) {
+function AnalyticsSection({
+  adherenceMap,
+  extraColLabel,
+}: {
+  adherenceMap: Record<string, number>;
+  extraColLabel: string;
+}) {
   const { fg, fgMuted, isDark } = useThemeStyles();
   const hairline = isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.09)";
   const subtleSurface = isDark ? "rgba(255,255,255,0.025)" : "rgba(15,23,42,0.025)";
@@ -2384,6 +2537,7 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
   const [calJy, setCalJy] = useState(todayJalali[0]);
   const [calJm, setCalJm] = useState(todayJalali[1]);
   const [rangeConfirmed, setRangeConfirmed] = useState(true);
+  const [plannerRefreshTick, setPlannerRefreshTick] = useState(0);
 
   // داده‌های تسک‌ها و فعالیت‌های کانبان
   const [tasks, setTasks] = useState<Task[]>(() => TaskStore.list());
@@ -2396,6 +2550,7 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
     const refreshData = () => {
       setTasks(TaskStore.list());
       setActivities(RecurringActivityStore.list());
+      setPlannerRefreshTick((t) => t + 1);
     };
     window.addEventListener("focusflow-data-changed", refreshData);
     window.addEventListener("focusflow-db-synced", refreshData);
@@ -2455,79 +2610,145 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
     return arr;
   }, [rangeFrom, rangeTo]);
 
-  // ۱. محاسبات آماری بخش پلنر
+  // ۱. محاسبات آماری بخش پلنر با تفکیک مطالعه اصلی و ستون سوم
   const rangeStats = useMemo(() => {
-    if (!rangeFrom || !rangeTo) return { totalStudy: 0, totalPlan: 0, totalRest: 0, totalActualRest: 0, count: 0, daysWithPlan: 0, averageAdherence: 0 };
+    void plannerRefreshTick;
+    if (!rangeFrom || !rangeTo) {
+      return {
+        totalStudy: 0,
+        totalPlan: 0,
+        totalPlanExtra: 0,
+        totalActualExtra: 0,
+        totalPlanRest: 0,
+        totalActualRest: 0,
+        daysWithPlan: 0,
+        studyAdherence: 0,
+        extraAdherence: 0,
+        averageAdherence: 0,
+      };
+    }
     
     const allEntries = getAllPlannerEntriesRaw();
     const rangeEntries = allEntries.filter(e => e.date >= rangeFrom && e.date <= rangeTo);
     
     let totalPlan = 0;
     let totalStudy = 0;
+    let totalPlanExtra = 0;
+    let totalActualExtra = 0;
     let totalPlanRest = 0;
     let totalActualRest = 0;
 
-    const dailyMap: Record<string, { plan: number; actual: number }> = {};
+    const dailyMap: Record<
+      string,
+      { planMain: number; actualMain: number; planExtra: number; actualExtra: number }
+    > = {};
 
     rangeEntries.forEach(e => {
       const pm = parseMinutesValue(e.plan_main);
+      const pe = parseMinutesValue(e.plan_extra);
       const pr = parseMinutesValue(e.plan_rest, true);
       const am = parseMinutesValue(e.actual_main);
+      const ae = parseMinutesValue(e.actual_extra);
       const ar = parseMinutesValue(e.actual_rest, true);
 
       totalPlan += pm;
       totalStudy += am;
+      totalPlanExtra += pe;
+      totalActualExtra += ae;
       totalPlanRest += pr;
       totalActualRest += ar;
 
-      if (!dailyMap[e.date]) dailyMap[e.date] = { plan: 0, actual: 0 };
-      dailyMap[e.date].plan += pm;
-      dailyMap[e.date].actual += am;
+      if (!dailyMap[e.date]) {
+        dailyMap[e.date] = { planMain: 0, actualMain: 0, planExtra: 0, actualExtra: 0 };
+      }
+      dailyMap[e.date].planMain += pm;
+      dailyMap[e.date].actualMain += am;
+      dailyMap[e.date].planExtra += pe;
+      dailyMap[e.date].actualExtra += ae;
     });
 
     let daysWithPlan = 0;
-    let sumAdherence = 0;
+    let sumUsefulAdherence = 0;
+    let daysWithMainPlan = 0;
+    let sumMainAdherence = 0;
+    let daysWithExtraPlan = 0;
+    let sumExtraAdherence = 0;
+
     Object.values(dailyMap).forEach(day => {
-      if (day.plan > 0) {
+      const usefulPlan = day.planMain + day.planExtra;
+      const usefulActual = day.actualMain + day.actualExtra;
+      if (usefulPlan > 0) {
         daysWithPlan++;
-        sumAdherence += Math.min(100, (day.actual / day.plan) * 100);
+        sumUsefulAdherence += Math.min(100, (usefulActual / usefulPlan) * 100);
+      }
+      if (day.planMain > 0) {
+        daysWithMainPlan++;
+        sumMainAdherence += Math.min(100, (day.actualMain / day.planMain) * 100);
+      }
+      if (day.planExtra > 0) {
+        daysWithExtraPlan++;
+        sumExtraAdherence += Math.min(100, (day.actualExtra / day.planExtra) * 100);
       }
     });
 
-    const averageAdherence = daysWithPlan > 0 ? Math.round(sumAdherence / daysWithPlan) : 0;
+    const studyAdherence = totalPlan > 0
+      ? Math.min(100, Math.round((totalStudy / totalPlan) * 100))
+      : daysWithMainPlan > 0
+        ? Math.round(sumMainAdherence / daysWithMainPlan)
+        : 0;
+    const extraAdherence = totalPlanExtra > 0
+      ? Math.min(100, Math.round((totalActualExtra / totalPlanExtra) * 100))
+      : daysWithExtraPlan > 0
+        ? Math.round(sumExtraAdherence / daysWithExtraPlan)
+        : 0;
+    const averageAdherence = daysWithPlan > 0 ? Math.round(sumUsefulAdherence / daysWithPlan) : 0;
 
     return {
       totalStudy,
       totalPlan,
+      totalPlanExtra,
+      totalActualExtra,
       totalPlanRest,
       totalActualRest,
+      studyAdherence,
+      extraAdherence,
       averageAdherence,
       daysWithPlan
     };
-  }, [rangeFrom, rangeTo, rangeConfirmed]);
+  }, [rangeFrom, rangeTo, rangeConfirmed, plannerRefreshTick]);
 
-  // نمودار روند خطی مقایسه برنامه و مطالعه واقعی پلنر
+  // نمودار روند خطی مقایسه برنامه، مطالعه اصلی و ستون سوم پلنر
   const plannerTrendData = useMemo(() => {
+    void plannerRefreshTick;
     if (!rangeFrom || !rangeTo) return [];
     const allEntries = getAllPlannerEntriesRaw();
+    const extraActualKey = `${extraColLabel} واقعی`;
     
     return allDatesInRange.map(date => {
       const dateEntries = allEntries.filter(e => e.date === date);
-      let planSum = 0;
-      let actualSum = 0;
+      let planMainSum = 0;
+      let actualMainSum = 0;
+      let planExtraSum = 0;
+      let actualExtraSum = 0;
       dateEntries.forEach(e => {
-        planSum += parseMinutesValue(e.plan_main);
-        actualSum += parseMinutesValue(e.actual_main);
+        planMainSum += parseMinutesValue(e.plan_main);
+        actualMainSum += parseMinutesValue(e.actual_main);
+        planExtraSum += parseMinutesValue(e.plan_extra);
+        actualExtraSum += parseMinutesValue(e.actual_extra);
       });
+
+      const usefulPlan = planMainSum + planExtraSum;
+      const usefulActual = actualMainSum + actualExtraSum;
 
       return {
         date: toShamsiShort(date),
-        "برنامه مطالعه": planSum,
-        "مطالعه واقعی": actualSum,
-        "درصد عمل به برنامه": planSum > 0 ? Math.round(Math.min(100, (actualSum / planSum) * 100)) : 0
+        "برنامه مطالعه": planMainSum,
+        "مطالعه واقعی": actualMainSum,
+        [extraActualKey]: actualExtraSum,
+        "درصد عمل به برنامه": usefulPlan > 0 ? Math.round(Math.min(100, (usefulActual / usefulPlan) * 100)) : 0
       };
     });
-  }, [allDatesInRange, rangeConfirmed]);
+  }, [allDatesInRange, rangeConfirmed, plannerRefreshTick, extraColLabel, rangeFrom, rangeTo]);
 
   // ۲. محاسبات آماری بخش تسک‌ها و فعالیت‌های کانبان
   const tasksInRange = useMemo(() => {
@@ -2993,22 +3214,24 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
 
               {/* نوار شاخص‌های یکپارچه راندمان پلنر */}
               <div
-                className="rounded-2xl border overflow-hidden grid grid-cols-1 sm:grid-cols-3"
+                className="rounded-2xl border overflow-hidden grid grid-cols-2 sm:grid-cols-4"
                 style={{ borderColor: hairline, backgroundColor: elevatedSurface }}
               >
                 <div
-                  className="p-4 flex flex-col justify-between gap-2 border-b sm:border-b-0 sm:border-l"
+                  className="p-4 flex flex-col justify-between gap-2 border-b sm:border-b-0 border-l"
                   style={{ borderColor: hairline }}
                 >
                   <span className="text-[11px] font-medium" style={{ color: fgMuted }}>
-                    {isSingleDaySelected ? "کل مطالعه" : "میانگین مطالعه روزانه"}
+                    {isSingleDaySelected ? "مطالعه اصلی" : "میانگین مطالعه اصلی"}
                   </span>
                   <div className="flex items-baseline gap-1.5">
                     <span className="text-2xl font-bold font-mono tabular-nums text-indigo-500 dark:text-indigo-400">
                       {toPersianDigits(
-                        isSingleDaySelected
-                          ? Math.round(rangeStats.totalStudy)
-                          : Math.round(rangeStats.totalStudy / numDays)
+                        numDays > 0
+                          ? (isSingleDaySelected
+                              ? Math.round(rangeStats.totalStudy)
+                              : Math.round(rangeStats.totalStudy / numDays))
+                          : 0
                       )}
                     </span>
                     <span className="text-[11px]" style={{ color: fgMuted }}>دقیقه</span>
@@ -3017,6 +3240,27 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
 
                 <div
                   className="p-4 flex flex-col justify-between gap-2 border-b sm:border-b-0 sm:border-l"
+                  style={{ borderColor: hairline }}
+                >
+                  <span className="text-[11px] font-medium truncate" style={{ color: fgMuted }} title={extraColLabel}>
+                    {isSingleDaySelected ? extraColLabel : `میانگین ${extraColLabel}`}
+                  </span>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-2xl font-bold font-mono tabular-nums text-sky-500 dark:text-sky-400">
+                      {toPersianDigits(
+                        numDays > 0
+                          ? (isSingleDaySelected
+                              ? Math.round(rangeStats.totalActualExtra)
+                              : Math.round(rangeStats.totalActualExtra / numDays))
+                          : 0
+                      )}
+                    </span>
+                    <span className="text-[11px]" style={{ color: fgMuted }}>دقیقه</span>
+                  </div>
+                </div>
+
+                <div
+                  className="p-4 flex flex-col justify-between gap-2 border-l"
                   style={{ borderColor: hairline }}
                 >
                   <span className="text-[11px] font-medium" style={{ color: fgMuted }}>
@@ -3025,9 +3269,11 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
                   <div className="flex items-baseline gap-1.5">
                     <span className="text-2xl font-bold font-mono tabular-nums text-emerald-500 dark:text-emerald-400">
                       {toPersianDigits(
-                        isSingleDaySelected
-                          ? Math.round(rangeStats.totalActualRest)
-                          : Math.round(rangeStats.totalActualRest / numDays)
+                        numDays > 0
+                          ? (isSingleDaySelected
+                              ? Math.round(rangeStats.totalActualRest)
+                              : Math.round(rangeStats.totalActualRest / numDays))
+                          : 0
                       )}
                     </span>
                     <span className="text-[11px]" style={{ color: fgMuted }}>دقیقه</span>
@@ -3036,12 +3282,17 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
 
                 <div className="p-4 flex flex-col justify-between gap-2">
                   <span className="text-[11px] font-medium" style={{ color: fgMuted }}>
-                    میانگین عمل به برنامه
+                    تحقق مطالعه · کل مفید
                   </span>
-                  <div className="flex items-baseline gap-1.5">
+                  <div className="flex items-baseline gap-2 flex-wrap">
                     <span className="text-2xl font-bold font-mono tabular-nums text-amber-500 dark:text-amber-400">
-                      {toPersianDigits(rangeStats.averageAdherence)}٪
+                      {toPersianDigits(rangeStats.studyAdherence)}٪
                     </span>
+                    {rangeStats.totalPlanExtra > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums" style={{ color: fgMuted }}>
+                        کل: {toPersianDigits(rangeStats.averageAdherence)}٪
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -3056,15 +3307,27 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2.5 text-xs">
                   <div className="flex items-center justify-between py-1 border-b" style={{ borderColor: hairline }}>
-                    <span style={{ color: fgMuted }}>مجموع زمان برنامه‌ریزی مطالعه</span>
+                    <span style={{ color: fgMuted }}>مجموع برنامه مطالعه اصلی</span>
                     <span className="font-semibold font-mono tabular-nums" style={{ color: fg }}>
                       {toPersianDigits(rangeStats.totalPlan)} دقیقه
                     </span>
                   </div>
                   <div className="flex items-center justify-between py-1 border-b" style={{ borderColor: hairline }}>
-                    <span style={{ color: fgMuted }}>مجموع مطالعه واقعی</span>
+                    <span style={{ color: fgMuted }}>مجموع مطالعه واقعی ({toPersianDigits(rangeStats.studyAdherence)}٪)</span>
                     <span className="font-semibold font-mono tabular-nums text-indigo-500 dark:text-indigo-400">
                       {toPersianDigits(rangeStats.totalStudy)} دقیقه
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-1 border-b" style={{ borderColor: hairline }}>
+                    <span style={{ color: fgMuted }}>مجموع برنامه {extraColLabel}</span>
+                    <span className="font-semibold font-mono tabular-nums" style={{ color: fg }}>
+                      {toPersianDigits(rangeStats.totalPlanExtra)} دقیقه
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-1 border-b" style={{ borderColor: hairline }}>
+                    <span style={{ color: fgMuted }}>مجموع {extraColLabel} واقعی ({toPersianDigits(rangeStats.extraAdherence)}٪)</span>
+                    <span className="font-semibold font-mono tabular-nums text-sky-500 dark:text-sky-400">
+                      {toPersianDigits(rangeStats.totalActualExtra)} دقیقه
                     </span>
                   </div>
                   <div className="flex items-center justify-between py-1 border-b sm:border-b-0" style={{ borderColor: hairline }}>
@@ -3074,9 +3337,9 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
                     </span>
                   </div>
                   <div className="flex items-center justify-between py-1">
-                    <span style={{ color: fgMuted }}>روزهای برنامه‌ریزی شده</span>
+                    <span style={{ color: fgMuted }}>روزهای برنامه‌ریزی شده · کل مفید</span>
                     <span className="font-semibold font-mono tabular-nums text-amber-500 dark:text-amber-400">
-                      {toPersianDigits(rangeStats.daysWithPlan)} روز
+                      {toPersianDigits(rangeStats.daysWithPlan)} روز ({toPersianDigits(rangeStats.averageAdherence)}٪)
                     </span>
                   </div>
                 </div>
@@ -3089,7 +3352,7 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
                   style={{ borderColor: hairline, backgroundColor: elevatedSurface }}
                 >
                   <h3 className="text-xs font-bold" style={{ color: fg }}>
-                    مقایسه روند مطالعه واقعی در مقابل برنامه مصوب و درصد عملکرد
+                    مقایسه روند مطالعه واقعی، {extraColLabel} و درصد عملکرد
                   </h3>
                   <div style={{ width: "100%", height: 250 }} dir="ltr">
                     <ResponsiveContainer>
@@ -3117,6 +3380,7 @@ function AnalyticsSection({ adherenceMap }: { adherenceMap: Record<string, numbe
                         <Legend wrapperStyle={{ fontSize: 11 }} />
                         <Line yAxisId="left" type="monotone" dataKey="برنامه مطالعه" stroke="#818cf8" strokeWidth={2} dot={false} />
                         <Line yAxisId="left" type="monotone" dataKey="مطالعه واقعی" stroke="#f59e0b" strokeWidth={2} dot={false} />
+                        <Line yAxisId="left" type="monotone" dataKey={`${extraColLabel} واقعی`} stroke="#0ea5e9" strokeWidth={2} dot={false} />
                         <Line yAxisId="right" type="monotone" dataKey="درصد عمل به برنامه" stroke="#10b981" strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
                       </LineChart>
                     </ResponsiveContainer>
